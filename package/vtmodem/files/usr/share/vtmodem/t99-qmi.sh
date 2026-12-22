@@ -95,8 +95,11 @@ qmi_start_bearer() {
 }
 
 qmi_packet_state() {
-	qmi_call -d "$1" -p --client-cid="$2" --client-no-release-cid \
-		--wds-get-packet-service-status 2>/dev/null |
+	local reply
+	# A failed or timed out qmicli may still have written partial stdout.
+	reply="$(qmi_call -d "$1" -p --client-cid="$2" --client-no-release-cid \
+		--wds-get-packet-service-status 2>/dev/null)" || return 1
+	printf '%s\n' "$reply" |
 		awk -F"'" '/Connection status:/ { print $2; exit }'
 }
 
@@ -216,6 +219,15 @@ qmi_drain_states() {
 	return "$rc"
 }
 
+# Called in command substitution so fd 9 is released between probes.
+qmi_monitor_probe() {
+	exec 9>>"$QMI_ROOT/$interface/lock" || return 1
+	flock -w 1 9 || return 1
+	qmi_owned || return 1
+	[ "$(cat "$QMI_STATE/cid_$1" 2>/dev/null)" = "$2" ] || return 1
+	qmi_packet_state "$device" "$2"
+}
+
 qmi_monitor() {
 	local interface="$1" QMI_STATE="$2" device ifname cid family status unknown=0 failed
 	device="$(cat "$QMI_STATE/device" 2>/dev/null)"
@@ -228,12 +240,15 @@ qmi_monitor() {
 		for family in 4 6; do
 			cid="$(cat "$QMI_STATE/cid_$family" 2>/dev/null)"
 			[ -n "$cid" ] || continue
-			status="$(
-				exec 9>>"$QMI_ROOT/$interface/lock" || exit 1
-				flock -w 1 9 || exit 1
-				qmi_owned || exit 1
-				qmi_packet_state "$device" "$cid"
-			)"
+			status="$(qmi_monitor_probe "$family" "$cid")" || status=
+			if [ "$status" = disconnected ]; then
+				# Confirm on the same bearer without delaying Stop or cleanup
+				# behind a held lock. A failed second probe is inconclusive.
+				sleep 1 || return 0
+				qmi_owned || break 2
+				status="$(qmi_monitor_probe "$family" "$cid")" || status=
+				qmi_owned || break 2
+			fi
 			case "$status" in
 				connected) ;;
 				disconnected) logger -t t99w175-qmi "WDS disconnected on $ifname (IPv$family)"; return 1 ;;
