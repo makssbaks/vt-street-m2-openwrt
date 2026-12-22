@@ -26,6 +26,9 @@ elif any(x.startswith('--wda-set-data-format') for x in a):
  if scenario in ('raw_already','raw_mismatch'): sys.exit(1)
 elif '--nas-get-serving-system' in a:
  print("Registration state: 'registered'")
+ if scenario=='failed_nas' and not (root/'nas').exists():
+  (root/'nas').touch()
+  sys.exit(1)
 elif any(x.startswith('--wds-start-network=') for x in a):
  print("Packet data handle: '%s'" % ('100'+cid),flush=True)
  if scenario=='cancel_start':
@@ -33,6 +36,17 @@ elif any(x.startswith('--wds-start-network=') for x in a):
 elif '--wds-get-packet-service-status' in a:
  print("Connection status: '%s'" % ('disconnected' if scenario=='wds_down' else 'connected'))
 elif '--wds-get-current-settings' in a:
+ first=not (root/'settings').exists()
+ (root/'settings').touch()
+ if scenario=='late_settings' and first: sys.exit(1)
+ if scenario=='missing_dns' and not first: sys.exit(1)
+ if scenario in ('missing_dns','late_dns','custom','no_gateway','zero_mask'):
+  print('IPv4 address: 10.1.1.2')
+  print('IPv4 subnet mask: '+('0.0.0.0' if scenario=='zero_mask' else '255.255.255.252'))
+  if scenario not in ('custom','no_gateway'): print('IPv4 gateway address: 10.1.1.1')
+  if scenario=='late_dns' and not first: print('IPv4 primary DNS: 9.9.9.9\nIPv4 secondary DNS: 9.9.9.9')
+  if scenario=='no_gateway': print('IPv4 primary DNS: 0.0.0.0\nIPv4 secondary DNS: 9.9.9.9')
+  sys.exit(0)
  if scenario=='empty' or (scenario=='dual_empty6' and cid=='18'): sys.exit(0)
  if os.environ['CASE_PDP']=='ipv6' or cid=='18':
   print('IPv6 address: 2001:db8::10/64\nIPv6 gateway address: fe80::1\nIPv6 primary DNS: 2001:4860:4860::8888')
@@ -46,7 +60,10 @@ INCLUDE_ONLY=1
 . "$PROTO"
 trace() { printf '%s\n' "$*" >>"$CASE_ROOT/trace"; }
 PROTO_DEFAULT_OPTIONS='defaultroute peerdns metric'
-json_get_vars() { pdptype="$CASE_PDP"; registration_timeout=2; apn=internet; }
+json_get_vars() {
+    pdptype="$CASE_PDP"; registration_timeout=5; apn=internet
+    if [ "$SCENARIO" = custom ]; then defaultroute=0; peerdns=0; fi
+}
 readlink() { case "$*" in '-f /dev/cdc-wdm0') echo /dev/null;; *) echo "$CASE_ROOT/sysdev";; esac; }
 ls() { echo wwan0; }
 qmi_usb_generation() { cat "$CASE_ROOT/generation"; }
@@ -97,6 +114,20 @@ def run_setup(scenario, pdp, success):
         assert (p.returncode == 0) == success, (scenario, pdp, trace, p.stderr)
         if success:
             assert trace.count('UP modem') == 1, trace
+            if scenario == 'failed_nas':
+                assert trace.count('--nas-get-serving-system') == 2, trace
+            if scenario in ('late_dns', 'late_settings', 'missing_dns', 'no_gateway'):
+                assert trace.count('--wds-get-current-settings') == 2, trace
+                assert trace.count('--wds-start-network=') == 1, trace
+            if scenario in ('late_dns', 'no_gateway'):
+                assert trace.count('DNS 9.9.9.9') == 1 and 'DNS 0.0.0.0' not in trace, trace
+            if scenario == 'no_gateway':
+                assert 'ROUTE4 0.0.0.0 0' in trace and 'ROUTE4 0.0.0.0 32' not in trace, trace
+            if scenario == 'missing_dns':
+                assert 'ROUTE4 0.0.0.0 0 10.1.1.1' in trace and 'DNS ' not in trace, trace
+            if scenario == 'custom':
+                assert trace.count('--wds-get-current-settings') == 1, trace
+                assert 'ROUTE4' not in trace and 'DNS ' not in trace, trace
             assert trace.index('--wds-get-current-settings') < trace.index('UP modem'), trace
             assert trace.index('MONITOR ') < trace.index('UP modem'), trace
             assert ('ADDR4 ' in trace) == (pdp != 'ipv6'), trace
@@ -191,6 +222,9 @@ for pdp in ['ip','ipv6','ipv4v6']:
     run_setup('empty',pdp,False)
 run_setup('dual_empty6','ipv4v6',False)
 run_setup('invalid_ip','ip',False)
+run_setup('zero_mask','ip',False)
+for case in ('failed_nas','late_dns','late_settings','missing_dns','no_gateway','custom'):
+    run_setup(case,'ip',True)
 run_setup('raw_already','ip',True)
 run_setup('raw_mismatch','ip',False)
 cleanup_checks()

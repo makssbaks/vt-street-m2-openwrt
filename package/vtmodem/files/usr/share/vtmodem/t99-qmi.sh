@@ -51,10 +51,10 @@ qmi_new_state() {
 	local generation
 	generation="$(qmi_usb_generation "$device")" || return 1
 	QMI_STATE="$(mktemp -d "$QMI_ROOT/$interface/session.XXXXXX")" || return 1
-	printf '%s\n' "$generation" >"$QMI_STATE/generation"
-	printf '%s\n' "$device" >"$QMI_STATE/device"
-	printf '%s\n' "$ifname" >"$QMI_STATE/ifname"
-	printf '%s\n' "$QMI_STATE" >"$QMI_ROOT/$interface/current.new"
+	printf '%s\n' "$generation" >"$QMI_STATE/generation" || return 1
+	printf '%s\n' "$device" >"$QMI_STATE/device" || return 1
+	printf '%s\n' "$ifname" >"$QMI_STATE/ifname" || return 1
+	printf '%s\n' "$QMI_STATE" >"$QMI_ROOT/$interface/current.new" || return 1
 	mv "$QMI_ROOT/$interface/current.new" "$QMI_ROOT/$interface/current"
 }
 
@@ -68,7 +68,7 @@ qmi_alloc_wds_cid() {
 	rc=$?
 	cid="$(awk -F"'" '/CID:/ && $2 ~ /^[0-9]+$/ { print $2; exit }' "$output")"
 	if [ -n "$cid" ]; then
-		printf '%s\n' "$cid" >"$QMI_STATE/cid_$family"
+		printf '%s\n' "$cid" >"$QMI_STATE/cid_$family" || return 1
 		printf '%s\n' "$cid"
 	elif [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
 		: >"$QMI_STATE/uncertain"
@@ -90,7 +90,7 @@ qmi_start_bearer() {
 		--wds-start-network="$args" >"$output" 2>/dev/null || return 1
 	pdh="$(awk -F"'" '/Packet data handle:/ && $2 ~ /^[0-9]+$/ { print $2; exit }' "$output")"
 	[ -n "$pdh" ] || return 1
-	printf '%s\n' "$pdh" >"$QMI_STATE/pdh_$family"
+	printf '%s\n' "$pdh" >"$QMI_STATE/pdh_$family" || return 1
 	printf '%s\n' "$pdh"
 }
 
@@ -120,27 +120,29 @@ qmi_prepare_raw_ip() {
 }
 
 qmi_wait_registered() {
-	local device="$1" deadline state remaining QMI_TIMEOUT
+	local device="$1" deadline state remaining QMI_TIMEOUT reply
 	deadline=$(($(qmi_now) + $2))
 	while :; do
 		remaining=$((deadline - $(qmi_now)))
 		[ "$remaining" -gt 0 ] || return 1
 		QMI_TIMEOUT="$remaining"
 		[ "$QMI_TIMEOUT" -le 8 ] || QMI_TIMEOUT=8
-		state="$(qmi_call -d "$device" -p --nas-get-serving-system 2>/dev/null |
-			awk -F"'" '/Registration state:/ { print $2; exit }')"
-		[ "$state" = registered ] && return 0
+		if reply="$(qmi_call -d "$device" -p --nas-get-serving-system 2>/dev/null)"; then
+			state="$(printf '%s\n' "$reply" | awk -F"'" '/Registration state:/ { print $2; exit }')"
+			if [ "$state" = registered ]; then qmi_owned; return $?; fi
+		fi
 		qmi_owned || return 1
 		sleep 1
 	done
 }
 
 qmi_valid_ip4() {
-	printf '%s\n' "$1" | awk -F. 'NF != 4 { exit 1 } { for (i=1;i<=4;i++) if ($i !~ /^[0-9]+$/ || $i>255) exit 1; if ($1==0 || $1>=224) exit 1 }'
+	printf '%s\n' "$1" | awk -F. 'NF != 4 { exit 1 } { for (i=1;i<=4;i++) if ($i !~ /^[0-9]+$/ || length($i)>3 || $i ~ /^0[0-9]/ || $i>255) exit 1; if ($1==0 || $1==127 || $1>=224) exit 1 }'
 }
 
 qmi_valid_mask4() {
-	printf '%s\n' "$1" | awk -F. 'NF != 4 { exit 1 } { zero=0; for(i=1;i<=4;i++) { if ($i !~ /^[0-9]+$/ || (zero && $i!=0)) exit 1; if ($i!=255) { if ($i!=254 && $i!=252 && $i!=248 && $i!=240 && $i!=224 && $i!=192 && $i!=128 && $i!=0) exit 1; zero=1 } } }'
+	[ "$1" != 0.0.0.0 ] || return 1
+	printf '%s\n' "$1" | awk -F. 'NF != 4 { exit 1 } { zero=0; for(i=1;i<=4;i++) { if ($i !~ /^[0-9]+$/ || length($i)>3 || $i ~ /^0[0-9]/ || (zero && $i!=0)) exit 1; if ($i!=255) { if ($i!=254 && $i!=252 && $i!=248 && $i!=240 && $i!=224 && $i!=192 && $i!=128 && $i!=0) exit 1; zero=1 } } }'
 }
 
 qmi_valid_ip6() {

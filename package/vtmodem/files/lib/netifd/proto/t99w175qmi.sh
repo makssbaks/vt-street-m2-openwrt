@@ -113,23 +113,47 @@ qmi_setup_transaction() {
 	done
 
 	if [ -n "$cid_4" ]; then
-		raw="$(qmi_call -d "$device" -p --client-cid="$cid_4" --client-no-release-cid \
-			--wds-get-current-settings 2>/dev/null)" || {
-			proto_notify_error "$interface" SETTINGS_FAILED; return 1;
-		}
-		ip_4="$(printf '%s\n' "$raw" | awk '/IPv4 address:/{print $NF; exit}')"
-		subnet_4="$(printf '%s\n' "$raw" | awk '/IPv4 subnet mask:/{print $NF; exit}')"
-		gateway_4="$(printf '%s\n' "$raw" | awk '/IPv4 gateway address:/{print $NF; exit}')"
-		dns1_4="$(printf '%s\n' "$raw" | awk '/IPv4 primary DNS:/{print $NF; exit}')"
-		dns2_4="$(printf '%s\n' "$raw" | awk '/IPv4 secondary DNS:/{print $NF; exit}')"
-		mtu_4="$(printf '%s\n' "$raw" | awk '/MTU:/{print $NF; exit}')"
-
-		qmi_valid_ip4 "$ip_4" && qmi_valid_mask4 "$subnet_4" || {
-			proto_notify_error "$interface" NO_ADDRESS; return 1;
-		}
-		[ -z "$gateway_4" ] || qmi_valid_ip4 "$gateway_4" || {
-			proto_notify_error "$interface" INVALID_GATEWAY; return 1;
-		}
+		# WDS can become connected before the IPv4 settings are complete.
+		# Retry the read once, never the bearer. Keep a usable first snapshot
+		# if the second read fails. Never combine DNS from different leases.
+		local attempt sample addr mask gw primary secondary
+		for attempt in 1 2; do
+			if [ "$attempt" = 2 ]; then
+				sleep 1
+				qmi_owned || { proto_notify_error "$interface" DEVICE_CHANGED; return 1; }
+			fi
+			sample="$(qmi_call -d "$device" -p --client-cid="$cid_4" --client-no-release-cid \
+				--wds-get-current-settings 2>/dev/null)" || {
+				[ "$attempt" = 1 ] && continue
+				[ -n "$ip_4" ] && break
+				proto_notify_error "$interface" SETTINGS_FAILED; return 1
+			}
+			addr="$(printf '%s\n' "$sample" | awk '/IPv4 address:/{print $NF; exit}')"
+			mask="$(printf '%s\n' "$sample" | awk '/IPv4 subnet mask:/{print $NF; exit}')"
+			gw="$(printf '%s\n' "$sample" | awk '/IPv4 gateway address:/{print $NF; exit}')"
+			[ "$gw" != 0.0.0.0 ] || gw=
+			if ! qmi_valid_ip4 "$addr" || ! qmi_valid_mask4 "$mask"; then
+				[ "$attempt" = 1 ] && continue
+				[ -n "$ip_4" ] && break
+				proto_notify_error "$interface" NO_ADDRESS; return 1
+			fi
+			if [ -n "$gw" ] && ! qmi_valid_ip4 "$gw"; then
+				[ "$attempt" = 1 ] && continue
+				[ -n "$ip_4" ] && break
+				proto_notify_error "$interface" INVALID_GATEWAY; return 1
+			fi
+			primary="$(printf '%s\n' "$sample" | awk '/IPv4 primary DNS:/{print $NF; exit}')"
+			secondary="$(printf '%s\n' "$sample" | awk '/IPv4 secondary DNS:/{print $NF; exit}')"
+			qmi_valid_ip4 "$primary" || primary=
+			qmi_valid_ip4 "$secondary" || secondary=
+			[ "$secondary" != "$primary" ] || secondary=
+			ip_4="$addr"; subnet_4="$mask"; gateway_4="$gw"
+			dns1_4="$primary"; dns2_4="$secondary"
+			mtu_4="$(printf '%s\n' "$sample" | awk '/MTU:/{print $NF; exit}')"
+			[ "$defaultroute" = 0 ] || [ -n "$gw" ] || continue
+			[ "$peerdns" = 0 ] || [ -n "$primary$secondary" ] || continue
+			break
+		done
 	fi
 
 	if [ -n "$cid_6" ]; then
@@ -170,10 +194,12 @@ qmi_setup_transaction() {
 	if [ -n "$cid_4" ]; then
 		proto_add_ipv4_address "$ip_4" "$subnet_4"
 		[ -z "$gateway_4" ] || proto_add_ipv4_route "$gateway_4" 32
-		[ "$defaultroute" = 0 ] || [ -z "$gateway_4" ] || proto_add_ipv4_route 0.0.0.0 0 "$gateway_4"
+		# Confirmed Raw IP is point-to-point. An absent peer gateway means
+		# a device route, not a connected interface with no default route.
+		[ "$defaultroute" = 0 ] || proto_add_ipv4_route 0.0.0.0 0 "$gateway_4"
 		if [ "$peerdns" != 0 ]; then
-			qmi_valid_ip4 "$dns1_4" && proto_add_dns_server "$dns1_4"
-			qmi_valid_ip4 "$dns2_4" && proto_add_dns_server "$dns2_4"
+			[ -n "$dns1_4" ] && proto_add_dns_server "$dns1_4"
+			[ -n "$dns2_4" ] && proto_add_dns_server "$dns2_4"
 		fi
 	fi
 	if [ -n "$cid_6" ]; then

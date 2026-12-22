@@ -2,7 +2,7 @@
 
 import { CACHE_DIR, detect_modem, write_json, monotonic_ms } from './telemetry-cache.uc';
 import { JOB_DIR, active_job, finish_job, recover_interrupted_job, recover_orphaned_claim, maintain_jobs, run_sms_job } from './sms-jobs.uc';
-import { worker_command, specs, new_cache, collect_round } from './collector-core.uc';
+import { worker_command, specs, new_cache, same_endpoints, collect_round } from './collector-core.uc';
 
 // The shell launcher owns the inherited singleton flock. Child commands keep
 // that descriptor too: a replacement daemon cannot overlap an orphaned worker.
@@ -13,7 +13,7 @@ while (true) {
 	let now = monotonic_ms();
 	write_json(CACHE_DIR + '/heartbeat.json', { monotonic_ms: now });
 	let modem = detect_modem();
-	if (cache == null || cache.generation != (modem?.generation ?? '')) {
+	if (!same_endpoints(cache, modem)) {
 		cache = new_cache(modem, now, time());
 		queries = modem ? specs(modem) : []; attempted = {}; next = 0;
 		publish(cache);

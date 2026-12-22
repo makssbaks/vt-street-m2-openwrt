@@ -158,6 +158,7 @@ class ImageTests(unittest.TestCase):
         with patch.object(identity.subprocess, 'check_output', return_value=''), \
              patch.object(identity, 'git_head', return_value='a' * 40), \
              patch.object(identity, 'feed_patch_plan', return_value=[]), \
+             patch.object(identity, 'modem_feed', return_value={'commit': 'c' * 40, 'version': '3.9.43-1'}), \
              patch.object(identity, 'verify_feeds', return_value={'packages': 'b' * 40}), \
              patch.object(identity, 'verify_feed_patches', return_value={}):
             result = identity.identity(Path('/unused-openwrt'))

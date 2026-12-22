@@ -33,13 +33,30 @@ MODEMSWITCH_FILE = 'usr/share/5gmodem/modemswitch.sh'
 
 
 def resolved(root: Path, path: Path) -> Path:
-    """Resolve target absolute links inside root, never against the host filesystem."""
-    for _ in range(20):
-        if not path.is_symlink():
-            return path
-        dest = Path(path.readlink())
-        path = root / str(dest).lstrip('/') if dest.is_absolute() else path.parent / dest
-    raise ValueError(f'Symlink loop: {path}')
+    """Resolve every component with the firmware directory as /."""
+    pending = list(path.relative_to(root).parts)
+    current = root
+    hops = 0
+    while pending:
+        part = pending.pop(0)
+        if part == '..':
+            if current == root:
+                raise ValueError(f'Link outside firmware root: {path}')
+            current = current.parent
+            continue
+        candidate = current / part
+        if not candidate.is_symlink():
+            current = candidate
+            continue
+        hops += 1
+        if hops > 40:
+            raise ValueError(f'Symlink loop: {path}')
+        dest = candidate.readlink()
+        if dest.is_absolute():
+            current = root
+            dest = dest.relative_to(dest.anchor)
+        pending[:0] = dest.parts
+    return current
 
 
 def validate(root: Path, elf_only: bool = False) -> tuple[int, int]:

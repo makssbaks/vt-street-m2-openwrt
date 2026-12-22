@@ -343,7 +343,9 @@ function renderStatus(s) {
 	var radio = E('table', { 'class': 'table' }, radioRows);
 
 	var modem = E('table', { 'class': 'table' }, [
+		row(_('Номер сборки'), record(s.build).build_run),
 		row(_('Версия VT Modem'), record(s.build).vtmodem_version),
+		row(_('Версия 5G Modem в образе'), record(record(s.build).modem_feed).version),
 		row(_('Исходники сборки'), record(s.build).source_commit, true),
 		row(_('Производитель'), s.manufacturer),
 		row(_('Модель'), s.model),

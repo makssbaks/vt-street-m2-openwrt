@@ -50,8 +50,8 @@ return network.registerProtocol('t99w175qmi', {
 		o.default = 'none';
 
 		var validateCredential = function(section_id, value) {
-			return !value || !/[,\r\n]/.test(value)
-				? true : _('Commas and line breaks are not supported');
+			return !value || !/['\r\n]/.test(value)
+				? true : _('Single quotes and line breaks are not supported');
 		};
 
 		o = s.taboption('general', form.Value, 'username', _('PAP/CHAP username'));
@@ -67,11 +67,11 @@ return network.registerProtocol('t99w175qmi', {
 
 		o = s.taboption('advanced', form.Value, 'delay', _('Modem initialization delay (seconds)'));
 		o.placeholder = '0';
-		o.datatype = 'uinteger';
+		o.datatype = 'and(uinteger,range(0,120))';
 
 		o = s.taboption('advanced', form.Value, 'registration_timeout', _('Network registration timeout (seconds)'));
 		o.placeholder = '60';
-		o.datatype = 'and(uinteger,min(1))';
+		o.datatype = 'and(uinteger,range(1,600))';
 
 		o = s.taboption('advanced', form.Flag, 'defaultroute', _('Use default gateway'));
 		o.default = o.enabled;

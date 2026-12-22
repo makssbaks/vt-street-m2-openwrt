@@ -75,7 +75,7 @@ class WorkflowFixture:
         # Commit OpenWrt before creating feeds so each checkout has its own
         # independent HEAD and feed modifications do not alter the port index.
         write(self.openwrt / 'tracked', 'OpenWrt compile fixture\n')
-        commit(self.openwrt)
+        self.openwrt_head = commit(self.openwrt)
         pins = []
         for name in ('packages', 'luci', 'routing', 'telephony', 'video'):
             feed = self.openwrt / 'feeds' / name
@@ -92,7 +92,11 @@ class WorkflowFixture:
         write(self.port / '.gitignore', 'openwrt/\nartifacts/\n')
         write(self.port / 'package/vtmodem/Makefile',
               (ROOT / 'package/vtmodem/Makefile').read_text())
-        write(self.port / '.github/workflows/build-openwrt.yml', WORKFLOW.read_text())
+        modem = self.openwrt / 'feeds/modem'
+        write(modem / 'luci-app-5gmodem/Makefile', 'PKG_VERSION:=3.9.43\nPKG_RELEASE:=1\n')
+        self.modem_head = commit(modem)
+        workflow = WORKFLOW.read_text().replace('548b8ff3f43fa6e60638cfe0f60cc8811a968494', self.modem_head)
+        write(self.port / '.github/workflows/build-openwrt.yml', workflow)
         shutil.copytree(ROOT / 'port/patches/vnstat2', self.port / 'port/patches/vnstat2')
         write(self.port / 'scripts/build-identity.py',
               (ROOT / 'scripts/build-identity.py').read_text())
@@ -116,7 +120,8 @@ printf 'WORKFLOW_FIXTURE_VALIDATED\\n' > "$2/VALIDATION.txt"
         self.index = git(self.port, 'ls-files', '--stage')
 
     def run(self, commands):
-        env = dict(os.environ, GITHUB_WORKSPACE=str(self.port), GITHUB_RUN_NUMBER='50')
+        env = dict(os.environ, GITHUB_WORKSPACE=str(self.port), GITHUB_RUN_NUMBER='50',
+                   GITHUB_SHA=self.head, OPENWRT_COMMIT=self.openwrt_head)
         return subprocess.run(['bash', '--noprofile', '--norc', '-e', '-o',
                                'pipefail', '-c', commands], cwd=self.port,
                               env=env, text=True, capture_output=True, timeout=30)
@@ -142,7 +147,30 @@ class BuildWorkflowTests(unittest.TestCase):
                 identity = json.loads((fixture.openwrt / 'files/etc/vt-build.json').read_text())
                 self.assertEqual(identity['source_commit'], fixture.head)
                 self.assertEqual(identity['build_run'], 50)
+                self.assertEqual(identity['modem_feed'], {'commit': fixture.modem_head, 'version': '3.9.43-1'})
                 self.assertTrue((fixture.port / 'artifacts/VALIDATION.txt').is_file())
+
+    def test_reject_wrong_run_or_contaminated_modem_feed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = WorkflowFixture(directory)
+            first = fixture.run(run_block(APPLY_STEP))
+            self.assertEqual(first.returncode, 0, first.stderr)
+            stamp = fixture.openwrt / 'files/etc/vt-build.json'
+            original = stamp.read_text()
+            stamp.write_text(json.dumps(dict(json.loads(original), build_run=49)))
+            result = fixture.run(run_block(COLLECT_STEP))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('source/feeds/run', result.stderr)
+            stamp.write_text(original)
+            feed = fixture.openwrt / 'feeds/modem'
+            write(feed / 'luci-app-5gmodem/Makefile', 'PKG_RELEASE:=99\n')
+            result = fixture.run(run_block(COLLECT_STEP))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('modified tracked 5G Modem', result.stderr)
+            commit(feed)
+            result = fixture.run(run_block(COLLECT_STEP))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('HEAD does not match', result.stderr)
 
     def test_old_workflow_chmod_reproduces_release_identity_failure(self):
         with tempfile.TemporaryDirectory() as directory:

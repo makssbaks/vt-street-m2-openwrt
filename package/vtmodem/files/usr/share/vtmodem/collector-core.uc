@@ -97,6 +97,15 @@ function new_cache(modem, now, wall) {
 	return { generation: modem?.generation ?? '', status: empty_status(modem),
 		sources: {}, monotonic_ms: now, updated_at: wall, busy: null };
 }
+// AT, WDM and the data interface may appear in separate hotplug events.
+// Rebuild the query list without inventing a new USB generation for SMS.
+function same_endpoints(cache, modem) {
+	return cache != null && cache.generation == (modem?.generation ?? '') &&
+		cache.status.type == (modem?.type ?? '') &&
+		cache.status.at_port == (modem?.at_port ?? '') &&
+		cache.status.control_device == (modem?.control_device ?? '') &&
+		cache.status.data_interface == (modem?.data_interface ?? '');
+}
 function due_queries(queries, attempted, now) {
 	let due = [];
 	for (let q in queries) if (attempted[q.name] == null || now - attempted[q.name] >= q.seconds * 1000) push(due, q);
@@ -141,4 +150,4 @@ function collect_round(cache, modem, queries, attempted, runner, now, wall, inte
 	cache.monotonic_ms = now(); cache.updated_at = wall();
 	publish(cache);
 }
-export { worker_command, field_value, specs, new_cache, due_queries, apply_sample, collect_round };
+export { worker_command, field_value, specs, new_cache, same_endpoints, due_queries, apply_sample, collect_round };

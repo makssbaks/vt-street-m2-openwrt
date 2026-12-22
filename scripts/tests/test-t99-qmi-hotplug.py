@@ -53,6 +53,28 @@ ensure_network_config
     p=subprocess.run(['sh','-c',harness],env=env,capture_output=True,timeout=5)
     assert not (work/'trace').read_text(),'existing firewall placement changed'
 
+    # A failed UCI write cannot trigger reload or leave a partial modem.
+    for script in [HOTPLUG, FILES/'etc/hotplug.d/usb/04_dw5821e']:
+        for failure in ['set network.modem.proto=t99w175qmi', 'commit network']:
+            harness=r'''
+INCLUDE_ONLY=1
+. "$SOURCE"
+log() { :; }
+uci() {
+    echo "$*" >>"$WORK/trace"
+    [ "$*" != '-q get network.modem' ] && [ "$*" != "-q $FAILURE" ]
+}
+ubus() { echo RELOAD >>"$WORK/trace"; }
+assign_initial_firewall_zone() { echo ZONE >>"$WORK/trace"; }
+ensure_network_config
+'''
+            (work/'trace').write_text('')
+            p=subprocess.run(['sh','-c',harness],env=dict(env,SOURCE=str(script),FAILURE=failure),
+                             capture_output=True,timeout=5)
+            trace=(work/'trace').read_text()
+            assert p.returncode==1 and trace.endswith('-q revert network.modem\n'),trace
+            assert 'RELOAD' not in trace and 'ZONE' not in trace,trace
+
     # Netifd owns this process: disconnect/USB loss exit; QMI read errors alone
     # keep the bearer, and no branch calls interface.up or a modem reset.
     for mode in ['disconnect','usb_changed','query_errors']:

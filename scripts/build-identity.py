@@ -105,6 +105,23 @@ def package_version(package):
     return version + '-' + release if version else 'release-' + release
 
 
+def modem_feed(openwrt):
+    # The separate LuCI feed is installed after the five standard feeds.
+    # Its pin is in the build workflow, which then restores feeds.conf.
+    workflow = (REPO / '.github/workflows/build-openwrt.yml').read_text()
+    pins = re.findall(r"src-git modem https://github\.com/fildunsky/luci-app-5gmodem\.git\^([0-9a-f]{40})'", workflow)
+    if len(pins) != 1:
+        raise ValueError('missing or ambiguous 5G Modem workflow pin')
+    feed = openwrt / 'feeds/modem'
+    if git_head(feed) != pins[0]:
+        raise ValueError('5G Modem feed HEAD does not match the workflow pin')
+    if subprocess.check_output(['git', '-C', str(feed), 'status', '--porcelain',
+                                '--untracked-files=no'], text=True):
+        raise ValueError('modified tracked 5G Modem source')
+    return {'commit': pins[0], 'version': package_version(
+        (feed / 'luci-app-5gmodem/Makefile').read_text())}
+
+
 def identity(openwrt):
     dirty = subprocess.check_output(['git', '-C', str(REPO), 'status', '--porcelain',
                                      '--untracked-files=no'], text=True)
@@ -118,6 +135,7 @@ def identity(openwrt):
     return {'schema': 1, 'board': 'vertell,vt-mt7621d',
             'source_commit': git_head(REPO), 'openwrt_commit': git_head(openwrt),
             'feeds': verify_feeds(openwrt),
+            'modem_feed': modem_feed(openwrt),
             'feed_patches': verify_feed_patches(openwrt),
             'vtmodem_version': package_version(package)}
 
@@ -141,20 +159,23 @@ def main():
             print('All configured feed commits match the lock: OK')
             return
         result = identity(args.openwrt)
+        run = os.environ.get('GITHUB_RUN_NUMBER', '')
+        if run:
+            if not run.isdecimal():
+                raise ValueError('invalid GitHub build run number')
+            result['build_run'] = int(run)
+        for key, variable in [('source_commit', 'GITHUB_SHA'), ('openwrt_commit', 'OPENWRT_COMMIT')]:
+            expected = os.environ.get(variable)
+            if expected and result[key] != expected:
+                raise ValueError(f'checkout differs from {variable}')
         if args.verify:
             if not args.rootfs:
                 raise ValueError('verification needs the extracted rootfs')
             actual = json.loads((args.rootfs / 'etc/vt-build.json').read_text())
-            # Build run is informational; immutable source/feeds/version must match.
             if {key: actual.get(key) for key in result} != result:
-                raise ValueError('installed build identity does not match source/feeds')
+                raise ValueError('installed build identity does not match source/feeds/run')
             print('Installed build source/feeds/package identity: OK')
         else:
-            run = os.environ.get('GITHUB_RUN_NUMBER', '')
-            if run:
-                if not run.isdecimal():
-                    raise ValueError('invalid GitHub build run number')
-                result['build_run'] = int(run)
             dest = args.openwrt / 'files/etc/vt-build.json'
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')

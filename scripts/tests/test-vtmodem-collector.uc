@@ -1,10 +1,15 @@
 'use strict';
 import { readfile } from 'fs';
 import { cached_status_at } from '../../package/vtmodem/files/usr/share/vtmodem/telemetry-cache.uc';
-import { specs, new_cache, apply_sample, collect_round, worker_command } from '../../package/vtmodem/files/usr/share/vtmodem/collector-core.uc';
+import { specs, new_cache, same_endpoints, apply_sample, collect_round, worker_command } from '../../package/vtmodem/files/usr/share/vtmodem/collector-core.uc';
 
 let m = { type: 't99w175', generation: '1-1:4', at_port: '/dev/t99w175-at', control_device: '/dev/cdc-wdm0' };
 let cache = new_cache(m, 1000, 100), qs = specs(m);
+let early = { ...m, control_device: '' };
+assert(same_endpoints(cache, m) && same_endpoints(new_cache(null, 0, 0), null), 'Stable endpoints keep telemetry');
+assert(!same_endpoints(new_cache(early, 0, 0), m) && !same_endpoints(cache, early), 'Late or missing WDM needs new probes');
+assert(!same_endpoints(cache, { ...m, data_interface: 'wwan0' }), 'Late network interface refreshes metadata');
+assert(length(filter(specs(early), q => q.name == 'qmi_signal')) == 0, 'No QMI probe before WDM');
 let boot = cached_status_at(cache, m, 1001);
 assert(boot.telemetry.stale && boot.telemetry.error == 'starting' && length(keys(boot.telemetry.sources)) == 0, 'Published empty boot cache remains explicitly starting until a real source sample arrives');
 let signal = filter(qs, q => q.name == 'qmi_signal')[0];

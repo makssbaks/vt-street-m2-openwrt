@@ -218,7 +218,9 @@ function detect_modem() {
 	}
 
 	usb = find_usb('05c6', '9025');
-	let t99_at = access('/dev/t99w175-at') ? '/dev/t99w175-at' : (access('/dev/ttyUSB2') ? '/dev/ttyUSB2' : '');
+	// USB numbering may change across boots. Wait for the protocol-40 alias
+	// from hotplug instead of sending telemetry or SMS to an arbitrary tty.
+	let t99_at = access('/dev/t99w175-at') ? '/dev/t99w175-at' : '';
 	if (length(usb) && length(t99_at)) {
 		return {
 			type: 't99w175',

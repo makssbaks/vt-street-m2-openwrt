@@ -126,6 +126,19 @@ class RuntimeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'missing library libunit.so'):
                 m.validate(self.root)
 
+    def test_relative_link_cannot_resolve_to_host(self):
+        link = self.root / 'usr/bin/qmicli'
+        link.unlink()
+        link.symlink_to('../../../some-host-file')
+        with self.assertRaisesRegex(ValueError, 'outside firmware'):
+            m.validate(self.root)
+
+    def test_component_link_is_target_relative(self):
+        (self.root/'opt').mkdir()
+        (self.root/'opt/tools').symlink_to('/usr/bin')
+        self.assertEqual(m.resolved(self.root, self.root/'opt/tools/qmicli'),
+                         self.root/'usr/bin/qmicli')
+
     def test_target_absolute_link(self):
         lib = self.root/'lib'
         lib.mkdir(exist_ok=True)

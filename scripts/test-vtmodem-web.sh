@@ -58,6 +58,8 @@ done
 
 for VT_TEST in \
   scripts/test-t99w175-net-ready.py \
+  scripts/tests/test-t99-qmi-confirm.py \
+  scripts/tests/test-dw5821e-support.py \
   scripts/tests/test-t99-qmi-lifecycle.py \
   scripts/tests/test-t99-qmi-hotplug.py \
   scripts/tests/test-t99-qmi-sysfs.py \
