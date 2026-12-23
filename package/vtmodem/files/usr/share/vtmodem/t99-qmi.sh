@@ -43,6 +43,15 @@ qmi_call() {
 		qmi_same_device || return 125
 		[ "$QMI_CLEANUP" = 1 ] || [ ! -e "$QMI_STATE/cancelled" ] || return 125
 	fi
+	# NAS requests allocate temporary CIDs. Give libqmi time to release
+	# them on cancellation, retaining a hard upper bound for netifd.
+	case " $* " in
+		*" --nas-get-serving-system "*)
+			if [ "${QMI_TIMEOUT:-8}" -gt 2 ]; then
+				LC_ALL=C timeout -s KILL "${QMI_TIMEOUT:-8}" timeout -s INT "$(( ${QMI_TIMEOUT:-8} - 2 ))" qmicli "$@"
+				return $?
+			fi ;;
+	esac
 	# Integer seconds work with the BusyBox timeout/sleep configuration.
 	LC_ALL=C timeout -s KILL "${QMI_TIMEOUT:-8}" qmicli "$@"
 }
@@ -129,7 +138,9 @@ qmi_wait_registered() {
 		[ "$QMI_TIMEOUT" -le 8 ] || QMI_TIMEOUT=8
 		if reply="$(qmi_call -d "$device" -p --nas-get-serving-system 2>/dev/null)"; then
 			state="$(printf '%s\n' "$reply" | awk -F"'" '/Registration state:/ { print $2; exit }')"
-			if [ "$state" = registered ]; then qmi_owned; return $?; fi
+			if [ "$state" = registered ] && ! printf '%s\n' "$reply" | grep -q "PS: 'detached'"; then
+				qmi_owned; return $?
+			fi
 		fi
 		qmi_owned || return 1
 		sleep 1

@@ -287,7 +287,17 @@ function cached_status_at(cache, m, now) {
 	return s;
 }
 function cached_status() {
-	let status = cached_status_at(read_json(CACHE_DIR + '/status.json'), detect_modem(), monotonic_ms());
+	let modem = detect_modem();
+	let status = cached_status_at(read_json(CACHE_DIR + '/status.json'), modem, monotonic_ms());
+	status.generation = modem?.generation;
+	let d = read_json(CACHE_DIR + '/diagnostic.json');
+	if (d && monotonic_ms() - d.start < 600000 &&
+	    (d.generation == status.generation || d.action == 'recover')) {
+		if (!d.done && monotonic_ms() - d.start > 150000) {
+			d.done = true; d.ok = false; d.reason = 'TIMEOUT';
+		}
+		status.diagnostic = d;
+	}
 	status.build = read_json('/etc/vt-build.json', 8192);
 	return status;
 }

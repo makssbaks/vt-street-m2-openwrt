@@ -1,0 +1,50 @@
+#!/bin/sh
+# Executed by the singleton collector only, with a hard outer deadline.
+set -eu
+export LC_ALL=C
+D=/dev/cdc-wdm0
+A=/dev/t99w175-at
+fail() { echo "$1"; exit 1; }
+exec 6>/tmp/vtmodem-radio.lock
+flock -n 6 || fail BUSY
+mkdir -p /var/run/vtmodem-connection
+exec 5>>/var/run/vtmodem-connection/lock
+flock -n 5 || fail BUSY
+[ "$(uci -q get network.modem.proto)" = t99w175qmi ] || fail PROTOCOL
+[ "$(vt-at -t 3000 "$A" 'AT+CGMM')" = T99W175 ] || fail MODEL
+usb=$(cat /tmp/t99w175-hotplug.ready)
+case "$usb" in ''|*[!0-9.-]*) fail USB;; esac
+dev=/sys/bus/usb/devices/$usb/devnum
+old=$(cat "$dev")
+[ "$usb:$old" = "$2" ] || fail DEVICE_CHANGED
+offline() {
+	[ "$(ifstatus modem | jsonfilter -e '@.up')" = false ] || fail CONNECTED_OR_UNKNOWN
+	[ "$(vt-at -t 3000 "$A" 'AT+CGATT?')" = '+CGATT: 0' ] || fail ATTACHED_OR_UNKNOWN
+}
+offline
+case "$1" in
+	scan) exec timeout -s INT 115 qmicli -d "$D" -p --nas-network-scan ;;
+	recover)
+		reason=$(timeout -s INT 8 qmicli -d "$D" -p --nas-get-serving-system 2>&1) && fail NAS_OK
+		case "$reason" in *ClientIdsExhausted*) ;; *) fail OTHER_ERROR;; esac
+		last=/var/run/vtmodem/reset.stamp
+		now=$(cut -d. -f1 /proc/uptime)
+		[ ! -s "$last" ] || [ $((now-$(cat "$last"))) -ge 1800 ] || fail COOLDOWN
+		offline
+		[ "$(cat "$dev")" = "$old" ] || fail DEVICE_CHANGED
+		echo "$now" >"$last"
+		vt-at -t 3000 "$A" 'AT+CFUN=1,1' >/dev/null || true
+		i=0
+		while [ "$i" -lt 24 ]; do
+			sleep 3
+			i=$((i+1))
+			new=$(cat "$dev" 2>/dev/null || true)
+			[ -n "$new" ] && [ "$new" != "$old" ] && [ -c "$D" ] || continue
+			[ "$(vt-at -t 1500 "$A" 'AT+CGMM')" = T99W175 ] || continue
+			timeout -s INT 8 qmicli -d "$D" -p --nas-get-serving-system >/dev/null || fail NAS_FAILED
+			echo NAS_OK_AFTER_RESET
+			exit 0
+		done
+		fail RESET_UNCONFIRMED ;;
+	*) fail INVALID ;;
+esac

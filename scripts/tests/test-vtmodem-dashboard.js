@@ -74,3 +74,13 @@ assert.deepEqual(helper.readSnapshots({getItem: () => 'broken'}), []);
 assert.deepEqual(helper.readSnapshots({getItem: () => { throw new Error('denied'); }}), []);
 assert.deepEqual(helper.readSnapshots({getItem: () => JSON.stringify([{ label:'x', cell:'1', cell_label:'B3', rsrp:null, rsrq:-10, snr:3, at:1, count:2 }])}), []);
 console.log('VT_MODEM_DASHBOARD_TESTS_OK: 64-bit deltas, decimalGB, resets, coherent cells, stale/dedup samples, bounded snapshots');
+
+const wcdma = { present: true, type: 't99w175',
+	location: { rat: 'umts', id: 621800, channel: 10587, code: 233, RSCP: -113, ECIO: -12 },
+	telemetry: { sources: { location: { monotonic_ms: 5100, updated_at: 100, age_seconds: 1 } } } };
+const a3 = helper.alignmentSample(wcdma);
+assert.equal(a3.rscp, -113);
+assert.equal(helper.alignmentSample(wcdma, 16), null);
+const saved3 = helper.alignmentSnapshot([a3, { ...a3, stamp: 10100, rscp: -115 }], '3G');
+assert.equal(saved3.rscp, -114);
+assert.equal(saved3.ecio, -12);

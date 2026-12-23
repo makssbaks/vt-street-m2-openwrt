@@ -45,6 +45,14 @@ vt-policy-helper "$@"
 ''')
         pinned_fixture = patch.object(policy, 'MODEMSWITCH_UPSTREAM_SHA256',
                                       hashlib.sha256(self.modemswitch.read_bytes()).hexdigest())
+        guards = {}
+        for name, (_, anchor, guard) in policy.TELEMETRY_GUARDS.items():
+            fixture = '#!/bin/sh\n' + anchor + ('}\n' if name == 'lib.sh' else '')
+            write(self.modemswitch.parent / name, fixture)
+            guards[name] = (hashlib.sha256(fixture.encode()).hexdigest(), anchor, guard)
+        override = patch.object(policy, 'TELEMETRY_GUARDS', guards)
+        override.start()
+        self.addCleanup(override.stop)
         pinned_fixture.start()
         self.addCleanup(pinned_fixture.stop)
         write(self.root / 'etc/rc.common', (FIXTURES / 'openwrt-6c40bc0-rc.common').read_text())
@@ -113,6 +121,10 @@ all:
         self.assertNotIn('Exec=/usr/sbin/ModemManager', guard)
         installed = self.root / policy.MODEMSWITCH_PATH
         policy.validate_modemswitch(installed.read_bytes())
+        for name, (_, _, guard) in policy.TELEMETRY_GUARDS.items():
+            target = installed.parent / name
+            self.assertIn(guard, target.read_text())
+            subprocess.run(['sh', '-n', target], check=True)
         self.assertTrue(installed.stat().st_mode & 0o111)
 
     def test_policy_is_idempotent_and_preserves_other_overlay_files(self):

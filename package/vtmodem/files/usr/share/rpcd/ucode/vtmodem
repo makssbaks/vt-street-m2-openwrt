@@ -1,11 +1,23 @@
 'use strict';
 
 import { popen } from 'fs';
-import { detect_modem, cached_status } from '/usr/share/vtmodem/telemetry-cache.uc';
+import { CACHE_DIR, read_json, write_json, monotonic_ms, detect_modem, cached_status } from '/usr/share/vtmodem/telemetry-cache.uc';
 import { sms_start, sms_job_status } from '/usr/share/vtmodem/sms-jobs.uc';
 import { traffic_status, traffic_confirm_time } from '/usr/share/vtmodem/traffic.uc';
 
 function shellquote(s) { return `'${replace(s ?? '', "'", "'\\''")}'`; }
+function diagnostic(args) {
+	let m = detect_modem(), now = monotonic_ms(), file = CACHE_DIR + '/diagnostic.json';
+	if (m?.type != 't99w175' || args.confirm !== true ||
+		index(['scan','recover'], args.action) < 0 || args.generation != m.generation)
+		return { ok: false, error: 'Invalid request or modem changed' };
+	let previous = read_json(file);
+	if (previous && now - previous.start < (previous.done ? 30000 : 150000))
+		return { ok: false, error: 'Busy' };
+	let job = { action: args.action, generation: m.generation, start: now };
+	return { ok: write_json(file, job) };
+}
+
 function radio_call(m, args) {
 	if (!m || m.type != 't99w175')
 		return { ok: false, supported: false, changed: false, verified: false,
@@ -55,6 +67,8 @@ function connection_call(args) {
 }
 
 const methods = {
+	diagnostic: { args: { action: '', generation: '', confirm: false },
+		call: function(request) { return diagnostic(request.args); } },
 	connection_status: { call: function() { return connection_call({ action: 'status' }); } },
 	connection_action: { args: { action: '', expected: '', request_id: '', confirm: false },
 		call: function(request) { return connection_call(request.args); } },

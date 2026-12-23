@@ -26,6 +26,34 @@ esac
 MODEMSWITCH_PATH = 'usr/share/5gmodem/modemswitch.sh'
 
 
+# Pin the two entry points independently of the autosetup guard.
+TELEMETRY_GUARDS = {
+    'lib.sh': ('f525ef4c0ff4a62876c2b3edb5a7a88c6e6093ef732cbff057e56af73a485c00',
+               'qmicli_p() {\n',
+               '    if [ "$1" = /dev/cdc-wdm0 ] && [ -c /dev/t99w175-at ]; then\n'
+               '        case "$*" in *--nas-*) return 1 ;; esac\n'
+               '        _vtdev="$1"; shift; qmicli -p -d "$_vtdev" "$@"\n'
+               '        return $?\n    fi\n'),
+    '5gmodem.sh': ('dd959fc82b161fefffb7130fe40f9f34eac46b385f8f90c5cd70879f5e02200a',
+                   '_MKEY=$(snap_key "$_POLL_AM")\n',
+                   'if [ "$1" != hist ] && [ -c /dev/t99w175-at ] && [ "$(cat /tmp/t99w175-hotplug.ready 2>/dev/null)" = "$_POLL_AM" ]; then\n'
+                   '    exec /usr/bin/ucode /usr/share/vtmodem/bridge.uc\nfi\n'),
+}
+
+
+def install_telemetry_guards(source_dir, target_dir, openwrt):
+    for name, (digest, anchor, guard) in TELEMETRY_GUARDS.items():
+        path = source_dir / name
+        regular_path(path, openwrt)
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest or raw.count(anchor.encode()) != 1:
+            raise ValueError(f'unreviewed 5G Modem telemetry source {name}')
+        target = target_dir / name
+        regular_path(target, openwrt)
+        target.write_bytes(raw.replace(anchor.encode(), (anchor + guard).encode()))
+        target.chmod(0o755)
+
+
 def render_modemswitch(source: bytes) -> bytes:
     """Add only the permanent automatic-setup guard to the reviewed upstream."""
     if hashlib.sha256(source).hexdigest() != MODEMSWITCH_UPSTREAM_SHA256:
@@ -100,6 +128,7 @@ def apply(openwrt: Path, overlay: Path = REPO / 'port/rootfs-overlay'):
     generated.parent.mkdir(parents=True, exist_ok=True)
     generated.write_bytes(guarded)
     generated.chmod(0o755)
+    install_telemetry_guards(upstream.parent, generated.parent, openwrt)
 
 
 if __name__ == '__main__':

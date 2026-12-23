@@ -224,6 +224,7 @@ main()
 	fi
 
 	if [ "$(cat "$READYFILE" 2>/dev/null)" = "${MODEM##*/}" ] && ready_state "$MODEM"; then
+		/usr/libexec/vtmodem-profile "$(basename "$MODEM")" || log "5G Modem profile deferred"
 		ensure_network_config
 		return $?
 	fi
@@ -264,6 +265,7 @@ main()
 	if [ "$stable" -ge 3 ] && ready_state "$MODEM"; then
 		echo "$(basename "$MODEM")" >"$READYFILE" || return 1
 		log "ready: AT=$(readlink -f /dev/t99w175-at) DIAG=$(readlink -f /dev/t99w175-diag 2>/dev/null) NMEA=$(readlink -f /dev/t99w175-nmea 2>/dev/null) QMI=/dev/cdc-wdm0 IF=wwan0"
+		/usr/libexec/vtmodem-profile "$(basename "$MODEM")" || log "5G Modem profile deferred"
 		ensure_network_config
 		return $?
 	fi

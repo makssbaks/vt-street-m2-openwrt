@@ -261,7 +261,50 @@ function grid(children) {
 	}, children);
 }
 
-function renderStatus(s) {
+function networkLabel(plmn) {
+	var name = ({ '25020': 'T2', '25099': 'Билайн' })[plmn];
+	return name ? name + ' · ' + plmn : plmn || '-';
+}
+
+function diagnosticPanel(s, refresh) {
+	var d = record(s.diagnostic), note = E('p', { 'role': 'status' });
+	function button(action, title, prompt) {
+		return E('button', { type: 'button', 'class': 'btn cbi-button-action', click: function() {
+			if (!window.confirm(prompt)) return;
+			var request = rpc.declare({ object: 'vtmodem', method: 'diagnostic',
+				params: ['action', 'generation', 'confirm'], expect: {}, reject: true });
+			note.textContent = _('Отправка…');
+			return request(action, s.generation, true).then(function(r) {
+				note.textContent = r.ok ? _('Запрос принят. Обновите статус через две минуты.') : _('Модем занят или изменился. Обновите статус.');
+				if (r.ok && refresh) refresh();
+			}).catch(function() { note.textContent = _('Проверьте статус перед повторной попыткой.'); });
+		} }, [ title ]);
+	}
+	var items = [ E('h3', {}, [ _('Диагностика T99W175') ]),
+		E('p', {}, [ _('Доступно при отключённой передаче данных. Опрос и SMS могут задержаться до двух минут.') ]),
+		button('scan', _('Найти сети'), _('Запустить поиск операторов без смены режима?')), ' ',
+		button('recover', _('Восстановить NAS'), _('При подтверждённом исчерпании клиентов NAS перезапустить только модем? Связь временно прервётся.')), note ];
+	if (d.action) {
+		items.push(E('p', {}, [ (d.action === 'scan' ? _('Поиск сетей') : _('Восстановление NAS')) + ' · ' +
+			(!d.done ? _('Выполняется…') : d.ok ? _('Завершено') : _('Не выполнено') + ' · ' + text(d.reason)) ]));
+		(d.networks || []).forEach(function(x) {
+			items.push(E('p', {}, [ networkLabel(x.MCC + x.MNC) + ' · ' + x.RAT.toUpperCase() + ' · ' + text(x.Status) ]));
+		});
+	}
+	return E('div', { 'class': 'cbi-section' }, items);
+}
+
+function currentRadio(s) {
+	var live = Object.assign({}, s);
+	['location','serving','qmi_signal','qmi_radio','t99_radio','t99_ca','csq','attached','operator',
+		'registration','registration_ps','registration_cs','t99_session','t99_temperature'].forEach(function(k) {
+		var source = sourceInfo(s, k);
+		if (record(s.telemetry).stale || source.stale || source.error) live[k] = null;
+	});
+	return live;
+}
+
+function renderStatus(s, refresh) {
 	s = s || {};
 
 	if (!s.present) {
@@ -274,14 +317,25 @@ function renderStatus(s) {
 	}
 
 	var isT99 = s.type === 't99w175';
+	if (isT99) s = currentRadio(s);
+	var net = record(s.serving), loc = record(s.location);
+	if (net.rat && loc.rat && net.rat !== loc.rat) loc = {};
+	if (net.rat === 'none') {
+		s.qmi_signal = s.qmi_radio = s.t99_radio = s.t99_ca = s.csq = null;
+	}
+	var umts = (net.rat || loc.rat) === 'umts';
+	var detected = net.MCC && net.MNC ? networkLabel(net.MCC + net.MNC) : '';
+	var home = /^250[0-9]{2}/.test(s.imsi || '') ? networkLabel(s.imsi.slice(0, 5)) : '-';
+	var state = ({ 'registration-denied': _('Регистрация отклонена'), 'not-registered-searching': _('Поиск сети'),
+		'not-registered': _('Не зарегистрирован'), registered: net['Roaming status'] === 'on' ? _('В роуминге') : _('Зарегистрирован') })[net['Registration state']];
 	var isDW = s.type === 'dell-dw5821e';
 	var isQmi = isT99 || isDW;
 	var qmiSession = record(isQmi && s.t99_session);
 	var t99Link = record(isT99 && s.t99_link);
 	var summary = grid([
 		card(_('SIM'), simState(s.sim_state), s.iccid ? _('ICCID определён') : ''),
-		card(_('Оператор'), operatorName(s.operator)),
-		card(_('Сеть'), registrationName(s.registration)),
+		card(_('Оператор'), operatorName(s.operator), detected ? _('Обнаружена сеть ') + detected : ''),
+		card(_('Сеть'), state || registrationName(umts ? s.registration_ps : s.registration)),
 		card(_('Передача данных'), isQmi ? sessionState(qmiSession) : dataState(s),
 			isQmi ? sessionInterface(qmiSession) || '-' : s.data_interface || '-')
 	]);
@@ -295,7 +349,9 @@ function renderStatus(s) {
 		card(_('RSRP'), measurement(qmiSignal.rsrp_dbm, 'dBm', rsrp(s.cesq))),
 		card(_('RSRQ'), measurement(qmiSignal.rsrq_db, 'dB', rsrq(s.cesq)))
 	];
-	if (isQmi)
+	if (umts) signalCards = [ signalCards[0], card('RSCP', measurement(loc.RSCP != null ? loc.RSCP : qmiSignal.rscp_dbm, 'dBm')),
+		card('Ec/Io', measurement(loc.ECIO, 'dB')) ];
+	else if (isQmi)
 		signalCards.push(card(_('SNR'), measurement(qmiSignal.snr_db, 'dB')));
 	signalCards.push(isT99
 		? card(_('Температура'), measurement(t99Temperature.tsens_c, '°C'),
@@ -309,12 +365,19 @@ function renderStatus(s) {
 		row(_('Ответ CEREG'), s.registration, true)
 	];
 	if (isT99) {
-		radioRows.push(
+		radioRows.unshift(row(_('Домашняя сеть SIM'), home), row(_('Обнаруженная сеть'), detected || '-'),
+			row(_('Состояние NAS'), [net['Registration state'], net.Status, net.PS].filter(Boolean).join(' · ')),
+			row(_('3G · пакетная регистрация'), registrationName(s.registration_ps)),
+			row(_('Голосовая регистрация'), registrationName(s.registration_cs)));
+		if (umts) radioRows.push(row(_('Диапазон 3G'), qmiRadio.wcdma ? 'WCDMA ' + qmiRadio.wcdma : 'UMTS'),
+			row('UARFCN', measurement(loc.channel)), row('PSC', measurement(loc.code)),
+			row('LAC', measurement(loc.area)), row(_('Идентификатор соты'), measurement(loc.id)));
+		else radioRows.push(
 			row(_('Диапазон LTE'), bandName(qmiRadio.band)),
 			row(_('EARFCN'), measurement(qmiRadio.earfcn)),
 			row(_('Ширина канала'), measurement(qmiRadio.bandwidth_mhz, 'MHz')),
 			row(_('Агрегация LTE'), carrierCombination(s.t99_ca)),
-			row(_('Идентификатор соты'), measurement(t99Radio.cell_id)),
+			row(_('Идентификатор соты'), measurement(t99Radio.cell_id != null ? t99Radio.cell_id : loc.id)),
 			row(_('TAC'), measurement(t99Radio.tac)),
 			row(_('Мощность передачи'), measurement(t99Radio.tx_power_dbm, 'dBm')),
 			row(_('RSRP по антеннам'), antennaSignal(t99Radio.antenna_rsrp_dbm))
@@ -340,6 +403,11 @@ function renderStatus(s) {
 	);
 	if (isQmi)
 		radioRows.push(row(_('Адрес IPv4'), sessionAddresses(qmiSession), true));
+	(loc.neighbors || []).forEach(function(n) {
+		radioRows.push(row(n.rat === 'umts' ? _('Соседняя 3G') : _('Соседняя LTE'),
+			n.rat === 'umts' ? 'UARFCN ' + n.channel + ' · PSC ' + n.code + ' · RSCP ' + measurement(n.RSCP, 'dBm') + ' · Ec/Io ' + measurement(n.ECIO, 'dB')
+			: 'EARFCN ' + n.channel + ' · PCI ' + n.code + ' · RSRP ' + measurement(n.RSRP, 'dBm') + ' · RSRQ ' + measurement(n.RSRQ, 'dB')));
+	});
 	var radio = E('table', { 'class': 'table' }, radioRows);
 
 	var modem = E('table', { 'class': 'table' }, [
@@ -375,8 +443,9 @@ function renderStatus(s) {
 		E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, [ _('Радиосеть и сота') ]),
 			radio,
-			isT99 ? carrierTable(t99Radio.cells) : ''
+			isT99 && !umts ? carrierTable(t99Radio.cells) : ''
 		]),
+		isT99 && s.generation ? diagnosticPanel(s, refresh) : "",
 		E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, [ _('Сведения о модеме') ]),
 			modem
@@ -675,6 +744,14 @@ function alignmentSample(status, elapsedSeconds) {
 	}
 	status = record(status);
 	if (status.type !== 't99w175' || !status.present) return null;
+	if (record(status.telemetry).stale || (fresh(sourceInfo(status, 'serving')) && record(status.serving).rat === 'none')) return null;
+	var loc = record(status.location), src = sourceInfo(status, 'location');
+	if (fresh(src) && loc.rat === 'umts') {
+		if (![loc.id,loc.channel,loc.code,loc.RSCP,loc.ECIO].every(Number.isFinite)) return null;
+		return { umts: true, stamp: src.monotonic_ms, at: Number(src.updated_at) * 1000,
+			rscp: loc.RSCP, ecio: loc.ECIO, cell: ['3G',loc.id,loc.channel,loc.code].join('/'),
+			label: '3G · UARFCN ' + loc.channel + ' · PSC ' + loc.code + ' · ' + _('Сота ') + loc.id };
+	}
 	var cell = record(status.t99_radio);
 	var main = (Array.isArray(cell.cells) ? cell.cells : []).filter(function(item) { return item.role === 'primary'; })[0] || {};
 	var source = sourceInfo(status, 't99_radio');
@@ -703,6 +780,7 @@ function pushAlignment(samples, sample) {
 		return false;
 	if (samples.length && sample.stamp < samples[samples.length - 1].stamp)
 		samples.splice(0); // Collector/boot monotonic epoch changed.
+	if (samples.length && !!samples[0].umts !== !!sample.umts) samples.splice(0);
 	samples.push(sample);
 	while (samples.length > 120 || (samples.length && sample.stamp - samples[0].stamp > 600000))
 		samples.shift();
@@ -727,6 +805,8 @@ function alignmentSnapshot(samples, label) {
 		var mid = Math.floor(values.length / 2);
 		return values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
 	}
+	if (last.umts) return { umts: true, label: String(label || '').trim().slice(0, 60) || _('Замер'), cell: last.cell,
+		cell_label: last.label, at: last.at, count: windowSamples.length, rscp: median('rscp'), ecio: median('ecio') };
 	return { label: String(label || '').trim().slice(0, 60) || _('Замер'), cell: last.cell,
 		cell_label: last.label, at: last.at, count: windowSamples.length,
 		rsrp: median('rsrp'), rsrq: median('rsrq'), snr: median('snr') };
@@ -741,7 +821,7 @@ function readSnapshots(storage) {
 			return item && typeof item.label === 'string' && item.label.length <= 60 &&
 				typeof item.cell === 'string' && item.cell.length < 100 &&
 				typeof item.cell_label === 'string' && item.cell_label.length < 180 &&
-				[ item.rsrp, item.rsrq, item.snr, item.at, item.count ].every(Number.isFinite);
+				(item.umts ? [item.rscp,item.ecio,item.at,item.count] : [ item.rsrp, item.rsrq, item.snr, item.at, item.count ]).every(Number.isFinite);
 		}) : [];
 	}
 	catch (error) { return []; }
@@ -786,12 +866,12 @@ function signalGraph(samples, key, title, unit) {
 }
 
 function renderSnapshots(snapshots) {
-	var labels = [ _('Замер'), _('Сота'), 'RSRP', 'RSRQ', 'SNR' ];
+	var labels = [ _('Замер'), _('Сота'), 'RSRP / RSCP', 'RSRQ / Ec/Io', 'SNR' ];
 	return E('table', { 'class': 'table' }, [ E('tr', { 'class': 'tr table-titles' }, labels.map(function(label) {
 		return E('th', { 'class': 'th', 'scope': 'col' }, [ label ]);
 	})) ].concat(snapshots.map(function(sample) {
 		return E('tr', { 'class': 'tr' }, [ sample.label + ' (' + sample.count + ')', sample.cell_label,
-			measurement(sample.rsrp, 'dBm'), measurement(sample.rsrq, 'dB'), measurement(sample.snr, 'dB')
+			measurement(sample.umts ? sample.rscp : sample.rsrp, 'dBm'), measurement(sample.umts ? sample.ecio : sample.rsrq, 'dB'), measurement(sample.snr, 'dB')
 		].map(function(value, index) { return E('td', { 'class': 'td', 'data-title': labels[index] }, [ value ]); }));
 	})));
 }
@@ -878,9 +958,9 @@ return view.extend({
 			}
 			replaceContent(alignmentContent, E('div', {}, [
 				E('p', {}, [ sample ? sample.label : _('Ожидание свежих измерений сигнала…') ]),
-				grid([ card('RSRP', measurement(sample && sample.rsrp, 'dBm')), card('RSRQ', measurement(sample && sample.rsrq, 'dB')),
+				sample && sample.umts ? grid([card('RSCP', measurement(sample.rscp, 'dBm')), card('Ec/Io', measurement(sample.ecio, 'dB'))]) : grid([ card('RSRP', measurement(sample && sample.rsrp, 'dBm')), card('RSRQ', measurement(sample && sample.rsrq, 'dB')),
 					card('SNR', measurement(sample && sample.snr, 'dB')) ]),
-				grid([ signalGraph(samples, 'rsrp', 'RSRP', 'dBm'), signalGraph(samples, 'rsrq', 'RSRQ', 'dB'),
+				samples.length && samples[0].umts ? grid([ signalGraph(samples, 'rscp', 'RSCP', 'dBm'), signalGraph(samples, 'ecio', 'Ec/Io', 'dB') ]) : grid([ signalGraph(samples, 'rsrp', 'RSRP', 'dBm'), signalGraph(samples, 'rsrq', 'RSRQ', 'dB'),
 					signalGraph(samples, 'snr', 'SNR', 'dB') ])
 			]));
 		}
@@ -933,7 +1013,7 @@ return view.extend({
 			if (renderedStatus !== state.status) {
 				while (content.firstChild)
 					content.removeChild(content.firstChild);
-				content.appendChild(state.status ? renderStatus(state.status)
+				content.appendChild(state.status ? renderStatus(state.status, function() { controller.refresh(); })
 					: E('p', {}, [ _('Данные модема пока не получены.') ]));
 				renderedStatus = state.status;
 			}

@@ -19,6 +19,7 @@
           "sms_send_start",
           "sms_delete_start",
           "radio_apply",
+          "diagnostic",
           "traffic_confirm_time",
           "connection_action"
         ]
