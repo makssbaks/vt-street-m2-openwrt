@@ -150,4 +150,48 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(m.validate(self.root), (2, 1))
 
 
+
+class LpacTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location('vt_lpac', script.with_name('vt-lpac.py'))
+        self.lpac = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.lpac)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name in ['usr/lib/libqmi-glib.so.5', 'usr/lib/lpac', 'usr/bin/lpac']:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+
+    def test_require_complete_collection(self):
+        config = self.root / '.config'
+        seed = (script.parents[1] / 'config/seed.config').read_text()
+        config.write_text(seed + '\nCONFIG_PACKAGE_uqmi=y\nCONFIG_PACKAGE_qmi-utils=y\n')
+        self.lpac.config(self.root)
+        config.write_text(config.read_text().replace('COLLECTION_FULL', 'COLLECTION_BASIC'))
+        with self.assertRaisesRegex(ValueError, 'LIBQMI_COLLECTION_FULL'):
+            self.lpac.config(self.root)
+
+    def test_uim_dependency_gate(self):
+        names = self.lpac.REQUIRED | {'qmi_message_uim_get_card_status_output_get_result'}
+
+        def table(symbols, index):
+            return '\n'.join(f'  1: 00000000 0 FUNC GLOBAL DEFAULT {index} {name}@QMI_1.0'
+                             for name in symbols)
+
+        def verify(imports, exports):
+            with patch.object(self.lpac.subprocess, 'check_output',
+                              side_effect=[table(imports, 'UND'), table(exports, '12')]):
+                self.lpac.check(self.root)
+
+        verify(names, names)
+        with self.assertRaisesRegex(ValueError, 'missing QMI imports'):
+            verify(set(), names)
+        with self.assertRaisesRegex(ValueError, 'missing UIM exports'):
+            verify(names, self.lpac.REQUIRED)
+        with self.assertRaisesRegex(ValueError, 'qmi_client_uim_send_apdu'):
+            verify(names, names - {'qmi_client_uim_send_apdu'})
+
+
 if __name__ == '__main__': unittest.main()

@@ -110,6 +110,8 @@ cp "$TMP/firmware-root/etc/vt-build.json" "$ARTIFACT_DIR/vt-build.json"
 cp "$OPENWRT_DIR/feeds.conf" "$ARTIFACT_DIR/feeds.conf.lock"
 python3 "$REPO_DIR/scripts/validate-vt-runtime.py" "$TMP/firmware-root" 2>&1 \
   | tee "$ARTIFACT_DIR/VT_RUNTIME.txt" | tee -a "$ARTIFACT_DIR/VALIDATION.txt"
+python3 "$REPO_DIR/scripts/vt-lpac.py" check "$TMP/firmware-root" 2>&1 \
+  | tee "$ARTIFACT_DIR/LPAC_QMI.txt" | tee -a "$ARTIFACT_DIR/VALIDATION.txt"
 bash "$REPO_DIR/scripts/test-vtmodem-target.sh" "$TMP/firmware-root" 2>&1 \
   | tee "$ARTIFACT_DIR/TARGET_TESTS.txt" | tee -a "$ARTIFACT_DIR/VALIDATION.txt"
 # Promote the candidate images only after every validation gate has passed.
