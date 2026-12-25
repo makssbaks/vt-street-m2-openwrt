@@ -280,3 +280,20 @@ for (const [ raw, expected ] of [ [ 0, 'Не зарегистрирован' ], 
 }
 
 console.log('VT Modem status fixtures passed: QMI rounding, T99 radio/session/link details, partial and malformed data, L860.');
+
+const umtsFixture = {
+	imsi: '250990000000000', registration: '0,0', registration_ps: '0,2',
+	serving: { rat: 'umts', MCC: '250', MNC: '20', Status: 'limited', PS: 'detached', 'Registration state': 'not-registered-searching' },
+	location: { rat: 'umts', id: 621800, area: 3280, channel: 10587, code: 233, RSCP: -113, ECIO: -12,
+		neighbors: [{ rat: 'lte', channel: 1591, code: 206, RSRP: -129, RSRQ: -15 }] },
+	qmi_signal: { rssi_dbm: -101, rscp_dbm: -114 }, qmi_radio: { wcdma: '2100' }
+};
+const threeG = render(umtsFixture);
+assert.equal(values(threeG, 'Обзор')['Сеть'], 'Поиск сети');
+assert.equal(values(threeG, 'Радиосеть и сота')['Идентификатор соты'], '621800');
+for (const field of ['25099','25020','10587','233','3280','-113 dBm','-12 dB','1591','206','-129 dBm'])
+	assert.ok(text(threeG).includes(field), field);
+const expired = render({ ...umtsFixture, telemetry: { sources: {
+	location: { stale: true }, qmi_signal: { error: 'query_failed' }
+} } });
+assert.doesNotMatch(text(expired), /621800|-113 dBm|-101 dBm|1591/);

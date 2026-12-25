@@ -1,0 +1,15 @@
+#!/bin/sh
+# Stock sysfixtime takes the newest /etc mtime as a lower bound at boot.
+# Only checkpoint an NTP-synced or explicitly confirmed clock.
+umask 077
+d=/var/run/vtmodem-traffic
+[ -s "$d/time-synced" ] || [ -s "$d/time-confirmed" ] || exit 0
+f=/etc/vt-time.saved
+[ ! -L "$f" ] || exit 1
+last=$(date -r "$f" +%s 2>/dev/null || echo 0)
+now=$(date +%s)
+[ "$now" -ge 1577836800 ] && [ "$now" -lt 2147483647 ] || exit 0
+min=21600
+[ "$1" = stop ] && min=60
+[ $((now-last)) -ge "$min" ] || exit 0
+touch "$f"

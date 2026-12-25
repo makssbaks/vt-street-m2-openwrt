@@ -1,2 +1,11 @@
 #!/bin/sh
+# Also honor 5G Modem's per-tty lock, including callers using the AT alias.
+if [ -c /dev/t99w175-at ]; then
+	port=$(readlink -f /dev/t99w175-at) || exit 1
+	case "$port" in
+		/dev/ttyUSB[0-9]*)
+			exec 7>>"/var/lock/5gmodem-at-${port##*/}.lock" || exit 1
+			flock -n 7 || exit 1 ;;
+	esac
+fi
 exec /usr/bin/vt-at.real "$@"

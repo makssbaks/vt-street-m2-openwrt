@@ -1,0 +1,29 @@
+#!/bin/sh
+# Called after hotplug has established USB ownership and the AT role.
+set -eu
+usb=$1
+case "$usb" in ''|*[!0-9.-]*) exit 1;; esac
+base=/sys/bus/usb/devices/$usb
+[ "$(cat "$base/idVendor"):$(cat "$base/idProduct")" = 05c6:9025 ] || exit 1
+at=$(readlink -f /dev/t99w175-at)
+case "$at" in /dev/ttyUSB[0-9]*) ;; *) exit 1;; esac
+[ -c "$at" ] || exit 1
+sec="5gmodem.m_$(echo "$usb" | tr '.-' '__')"
+mkdir -p /tmp/5gmodem
+exec 6>/tmp/5gmodem/ucitx.lock
+flock -n 6 || exit 1
+[ -z "$(uci -q changes 5gmodem)" ] || exit 1
+case "$(uci -q get "$sec" || true)" in ''|modem) ;; *) exit 1;; esac
+# Stage only our edits in a private delta directory.
+tmp=$(mktemp -d /tmp/vt-profile.XXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+cfg() { uci -P "$tmp" -q "$@"; }
+cfg set "$sec=modem"
+cfg set "$sec.path=$usb"
+cfg set "$sec.at_port=$at"
+cfg set "$sec.vidpid=05c6:9025"
+case "$(cfg get "$sec.model" || true)" in *T99W175*) ;; *) cfg set "$sec.model=T99W175";; esac
+if [ -z "$(cfg get '5gmodem.@5gmodem[0].active_modem' || true)" ]; then
+	cfg set "5gmodem.@5gmodem[0].active_modem=$usb"
+fi
+[ -z "$(cfg changes 5gmodem)" ] || cfg commit 5gmodem
