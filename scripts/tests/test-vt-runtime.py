@@ -4,6 +4,7 @@ import importlib.util
 import hashlib
 from pathlib import Path
 import struct
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -172,6 +173,38 @@ class LpacTests(unittest.TestCase):
         config.write_text(config.read_text().replace('COLLECTION_FULL', 'COLLECTION_BASIC'))
         with self.assertRaisesRegex(ValueError, 'LIBQMI_COLLECTION_FULL'):
             self.lpac.config(self.root)
+
+    def test_mips_plt_and_versions(self):
+        table = """
+  9: 004031c0  0 FUNC GLOBAL DEFAULT [MIPS PLT] UND qmi_client_uim_send_apdu@QMI_1 (2)
+ 10: 00403210  0 FUNC GLOBAL DEFAULT  13 qmi_client_uim_send_apdu@@QMI_1
+ 11: 00403220  0 FUNC GLOBAL HIDDEN   13 qmi_client_uim_unavailable
+"""
+        with patch.object(self.lpac.subprocess, 'check_output', return_value=table):
+            for imports in (True, False):
+                self.assertEqual(self.lpac.uim_symbols('fixture', imports),
+                                 {'qmi_client_uim_send_apdu'})
+
+    def test_sectionless_dynamic_elf(self):
+        # Model sstrip without needing the OpenWrt toolchain in the host job.
+        lib = self.root / 'usr/lib'
+        exports = lib / 'libqmi-glib.so.5'
+        app = lib / 'lpac'
+        names = sorted(self.lpac.REQUIRED)
+        definitions = ''.join(f'void {n}(void) {{}}\n' for n in names)
+        program = ''.join(f'extern void {n}(void);\n' for n in names)
+        program += 'int main(void) {' + ''.join(f'{n}();' for n in names) + 'return 0;}'
+        subprocess.run(['cc', '-shared', '-fPIC', '-x', 'c', '-', '-o', str(exports)],
+                       input=definitions, text=True, check=True)
+        subprocess.run(['cc', '-x', 'c', '-', '-L' + str(lib), '-l:libqmi-glib.so.5',
+                        '-o', str(app)], input=program, text=True, check=True)
+        for path in (app, exports):
+            data = bytearray(path.read_bytes())
+            offset, width, sizes = {1: (32, 4, 46), 2: (40, 8, 58)}[data[4]]
+            data[offset:offset + width] = bytes(width)  # e_shoff
+            data[sizes:sizes + 6] = bytes(6)  # e_shentsize, e_shnum, e_shstrndx
+            path.write_bytes(data)
+        self.lpac.check(self.root)
 
     def test_uim_dependency_gate(self):
         names = self.lpac.REQUIRED | {'qmi_message_uim_get_card_status_output_get_result'}

@@ -76,15 +76,23 @@ def config(root):
 
 
 def uim_symbols(path, imports):
-    table = subprocess.check_output(['readelf', '--dyn-syms', '-W', str(path)],
+    # OpenWrt sstrip removes section headers. --dyn-syms can silently return
+    # an empty table, so read the loader's dynamic segment instead.
+    table = subprocess.check_output(['readelf', '--use-dynamic', '--syms', '--wide', str(path)],
                                     text=True, timeout=20)
     result = set()
     for line in table.splitlines():
+        # readelf can insert e.g. [MIPS PLT] before Ndx and a version
+        # index after Name. Read Ndx relative to Name, not to the start.
         fields = line.split()
-        if len(fields) < 8 or fields[4] not in ('GLOBAL', 'WEAK'):
+        if len(fields) < 8 or fields[4] not in ('GLOBAL', 'WEAK') or fields[5] != 'DEFAULT':
             continue
-        name = fields[7].split('@')[0]
-        if (fields[6] == 'UND') == imports and name.startswith(('qmi_client_uim_', 'qmi_message_uim_')):
+        if fields[-1].startswith('('):
+            fields.pop()
+        index, name = fields[-2], fields[-1].split('@')[0]
+        if not name.startswith(('qmi_client_uim_', 'qmi_message_uim_')):
+            continue
+        if (imports and index == 'UND') or (not imports and index.isdecimal()):
             result.add(name)
     return result
 
@@ -96,6 +104,7 @@ def check(root):
         raise ValueError('Expected the lpac wrapper and a single libqmi-glib binary')
     used = uim_symbols(lib / 'lpac', True)
     exported = uim_symbols(libraries[0], False)
+    print(f'lpac UIM imports: {len(used)}, libqmi UIM exports: {len(exported)}', flush=True)
     if REQUIRED - used:
         raise ValueError(f'lpac missing QMI imports: {sorted(REQUIRED - used)}')
     if used - exported:
