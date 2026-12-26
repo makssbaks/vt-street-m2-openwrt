@@ -90,3 +90,62 @@ let detected = sample_for('serving', "Registration state: 'not-registered-search
 assert(detected.rat == 'umts' && detected.MNC == '20' && detected.Status == 'limited', 'Limited service');
 let scan = parse_scan("Network [0]:\n MCC: '250'\n MNC: '20'\nNetwork [0]:\n RAT: 'umts'");
 assert(length(scan) == 1 && scan[0].MCC == '250' && scan[0].RAT == 'umts', 'Join scan blocks');
+
+// A synthetic Tele2 B3+B20 CPHY result, in both qmicli output formats.
+let pcc = `DL Bandwidth: '5'
+Primary Cell Info
+ Physical Cell ID: '213'
+ RX Channel: '1275'
+ DL Bandwidth: '15'
+ LTE Band: 'eutran-3'
+`;
+let scc = `Secondary Cell 1 Info
+ Physical Cell ID: '215'
+ RX Channel: '6350'
+ DL Bandwidth: '10'
+ LTE Band: 'eutran-20'
+ State: 'activated'
+ Cell index: '1'
+`;
+let registered = "Registration state: 'registered'\n [0]: 'lte'\n MCC: '250'\n MNC: '20'";
+let serving = filter(qs, q => q.name == 'serving')[0];
+let rf = filter(qs, q => q.name == 'qmi_radio');
+let ca_cache = new_cache(m, 0, 0), ca_attempts = {}, ca_ticks = 0;
+function radio_slot(network, output, option) {
+	ca_ticks += 30001;
+	apply_sample(ca_cache, serving, { ok: true, output: network }, ca_ticks, 100);
+	let count = 0;
+	collect_round(ca_cache, m, rf, ca_attempts, (argv, budget) => {
+		count++;
+		assert(join(' ', argv) == 'timeout -s INT 1 /usr/bin/qmicli -d /dev/cdc-wdm0 -p ' + option,
+			'Radio query uses proxy and bounded NAS client');
+		return { ok: output != null, output };
+	}, () => ca_ticks, () => 100, () => false, () => null);
+	assert(count == 1, 'No additional NAS request for CA, including on failure');
+	return ca_cache.status.qmi_radio;
+}
+let cphy = '--nas-get-lte-cphy-ca-info', standard = '--nas-get-rf-band-info';
+let ca = radio_slot(registered, pcc + scc + replace(replace(scc, '1 Info', '2 Info'),
+	"'activated'", "'deactivated'"), cphy);
+assert(ca.band == 3 && ca.earfcn == 1275 && ca.pci == 213 && ca.bandwidth_mhz == 15, 'CPHY retains primary RF details');
+assert(ca.secondary[0].band == 20 && ca.secondary[0].state == 'activated' &&
+	ca.secondary[1].state == 'deactivated', 'Activation is associated with its own SCell');
+ca = radio_slot(registered, pcc + replace(replace(scc, '1 Info', 'Info'), "'activated'", "'deconfigured'"), cphy);
+assert(ca.secondary[0].state == 'deconfigured', 'Legacy unnumbered SCell output');
+ca = radio_slot(registered, pcc + 'No Secondary Cells', cphy);
+assert(type(ca.secondary) == 'array' && length(ca.secondary) == 0, 'Explicit empty array is meaningful');
+ca = radio_slot(registered, pcc, cphy);
+assert(ca.band == 3 && ca.secondary == null, 'No activation data does not mean inactive');
+ca = radio_slot(registered, pcc + scc, cphy);
+apply_sample(ca_cache, serving, { ok: true, output: replace(registered, "'20'", "'99'") }, ca_ticks, 100);
+assert(ca_cache.status.qmi_radio.secondary == null, 'An operator change invalidates the previous CA sample');
+radio_slot(registered, pcc + replace(scc, "'activated'", "'invalid'"), cphy);
+assert(ca_cache.sources.qmi_radio.error == 'unrecognized_reply', 'Unrecognized state is never active');
+let rf_text = readfile('scripts/tests/fixtures/t99-radio.txt');
+ca = radio_slot(registered, rf_text, standard);
+assert(ca.band == 3 && ca.secondary == null, 'Unsupported CPHY backs off to ordinary RF');
+ca_ticks += 300000;
+radio_slot(replace(registered, "'lte'", "'umts'"), rf_text, standard);
+radio_slot(replace(registered, "'registered'", "'not-registered-searching'"), rf_text, standard);
+radio_slot(registered, null, cphy);
+assert(ca_cache.sources.qmi_radio.error == 'query_failed', 'A failed command does not renew old CPHY data');

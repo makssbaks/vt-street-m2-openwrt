@@ -78,13 +78,6 @@ jobs:
           ./scripts/feeds update -a
           python3 ../scripts/build-identity.py --feeds-only "$PWD"
           ./scripts/feeds install -a
-          # Pin the reviewed v3.9.43 source used by the modem isolation overlays.
-          # The existing build identity still verifies the original immutable feeds.
-          printf '%s\n' 'src-git modem https://github.com/fildunsky/luci-app-5gmodem.git^548b8ff3f43fa6e60638cfe0f60cc8811a968494' >> feeds.conf
-          ./scripts/feeds update modem
-          ./scripts/feeds install luci-app-5gmodem
-          # Restore exact locked feed manifest required by build-identity.py.
-          cp ../config/feeds.conf.lock feeds.conf
 
       - name: Apply VT-STREET-M2 board port
         run: |

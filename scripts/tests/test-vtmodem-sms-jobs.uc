@@ -56,9 +56,13 @@ function mkdir(p) { if (dirs[p]) return false; dirs[p] = true; return true; }
 function rmdir(p) { delete dirs[p]; return true; }
 function unlink(p) { delete files[p]; return true; }
 function access(p) { return dirs[p] === true || files[p] != null; }
-function glob(p) { return filter(keys(files), key => index(key, '/test/jobs/') == 0 && length(key) == 48); }
+function glob(p) {
+	return filter(keys(files), key => index(key, '/test/jobs/') == 0 &&
+		length(key) == 48 && substr(key, -5) == substr(p, -5));
+}
 ` + body + `
 return { start: sms_start, status: sms_job_status, recover: recover_interrupted_job, orphan: recover_orphaned_claim,
+ outbox: sms_outbox, forget: sms_forget, maintain: maintain_jobs, advance: v => tick += v,
  finish: finish_job, read: read_json, write: write_json, dirs, hold: v => held = v,
  heartbeat: () => write_json('/test/heartbeat.json', { monotonic_ms: tick }) };
 `, { raw_mode: true })();
@@ -72,9 +76,18 @@ let busy = harness.start('send', { ...req, request_id: '1123456789abcdef01234567
 assert(!busy.ok && busy.retry_safe && busy.error_code == 'busy', 'A second request is rejected before acceptance');
 let started = harness.read('/test/jobs/' + id + '.json'); started.state = 'running';
 harness.write('/test/jobs/' + id + '.json', started);
+assert(!length(harness.outbox().messages) && !harness.forget(id).ok, 'A running write cannot be deleted from the outbox');
 harness.recover();
 let recovered = harness.status(id);
 assert(recovered.ok && recovered.state == 'done' && recovered.result.outcome_unknown, 'Process restart turns running writes into unknown outcome and never replays them');
+let history = harness.outbox();
+assert(history.ok && length(history.messages) == 1 && history.messages[0].phone == req.phone &&
+	history.messages[0].text == req.text && history.messages[0].result.outcome_unknown,
+	'History records interrupted writes without treating them as successful sends');
+assert(index(sprintf('%J', recovered), req.text) < 0 && index(sprintf('%J', recovered), req.phone) < 0,
+	'History does not expose phone or text to job polling');
+assert(!harness.forget('../outside').ok && harness.forget(id).ok && !length(harness.outbox().messages),
+	'History deletion is scoped to an exact ID');
 repeated = harness.start('send', req, null);
 assert(repeated.ok && repeated.state == 'done' && repeated.result.outcome_unknown, 'A duplicate completed request stays deduplicated even without a modem');
 let missing = harness.status('2123456789abcdef0123456789abcdef');
@@ -93,9 +106,20 @@ assert(!harness.dirs['/test/jobs/active'] && harness.status(orphan.id).result.ou
 	'Live collector recovers rpcd-crash orphan claim before execution without restarting service');
 let completed = harness.read('/test/jobs/' + id + '.json');
 assert(completed.args === null && completed.result.outcome_unknown, 'Completed writes strip recipient, text and fingerprints while preserving deduplication outcome');
+harness.advance(1);
+let sent = { ...req, request_id: '9123456789abcdef0123456789abcdef', text: 'Привет!' };
+assert(harness.start('send', sent, m).ok, 'Start another outgoing message');
+harness.finish(harness.read('/test/jobs/' + sent.request_id + '.json'), { ok: true, parts_confirmed: 1 });
+history = harness.outbox();
+assert(length(history.messages) == 2 && history.messages[0].text == sent.text &&
+	history.messages[0].result.ok && !history.messages[1].result.ok, 'Newest first with distinct send outcomes');
 for (let n = 100; n < 164; n++) harness.write('/test/jobs/' + sprintf('%032x', n) + '.json',
 	{ id: sprintf('%032x', n), kind: 'send', state: 'done', finished_ms: 1000, result: { ok: true } });
 let full = harness.start('send', { ...req, request_id: '5123456789abcdef0123456789abcdef' }, m);
 assert(!full.ok && full.retry_safe && full.error_code == 'storage_full', 'Record cap refuses before executing or evicting recent deduplication history');
+harness.advance(86400001);
+assert(!length(harness.outbox().messages), 'Expired messages are hidden even before maintenance');
+harness.maintain();
+assert(!harness.read('/test/jobs/' + sent.request_id + '.sent'), 'Expired outgoing content is reclaimed');
 print('VTMODEM_SMS_JOB_TESTS_OK\n');
 

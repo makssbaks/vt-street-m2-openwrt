@@ -183,6 +183,22 @@ int main(void) {
         assert msg['id'] == 5 and msg['text'] == 'A' and msg['concat_total'] == 0, msg
         assert msg['fingerprint'] == VALID
 
+        assert 'sim' not in result
+        def forward_reply(kind, line, commands, pdus):
+            if line == 'AT+ICCID':
+                return b'\r\nICCID: 8900000000000000000F\r\nOK\r\n'
+            return list_reply(kind, line)
+        rc, out, _, commands, _ = emulate(sms, ['list-forward'], forward_reply)
+        assert not rc and json.loads(out)['sim'] == '8900000000000000000'
+        assert commands[-3:] == ['AT+ICCID', 'AT+CMGL=4', 'AT+ICCID']
+        def changed_reply(kind, line, commands, pdus):
+            if line == 'AT+ICCID' and commands.count(line) == 2:
+                return b'\r\nICCID: 8900000000000000001F\r\nOK\r\n'
+            return forward_reply(kind, line, commands, pdus)
+        for reply in [changed_reply, list_reply]:
+            rc, out, _, _, _ = emulate(sms, ['list-forward'], reply)
+            assert rc and not json.loads(out)['ok'] and 'messages' not in json.loads(out)
+
         # Delete only the exact item shown to the user, and require a final OK.
         for current, final, expected_rc, unknown in [(OTHER, b'\r\nOK\r\n', 2, False),
                 (VALID, b'\r\n+CMTI: "MT",9\r\n', 2, True),

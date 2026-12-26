@@ -63,32 +63,29 @@ not affected by the accounting daemon's stop/save/restart operation.
 
 ## Actual image checks
 
-### 5G Modem ownership policy (VT Modem release 23)
+### VT Modem ownership (release 26)
 
-Build 61 compiled successfully, but its rootfs preparation enabled
-`modemmanager`, conflicting with the existing final runtime gate and this
-board's `t99w175qmi` connection owner. A first-boot disable alone cannot satisfy
-an image-level check. The pinned OpenWrt `prepare_rootfs` enables init scripts
-after package installation; `apply-modem-policy.py` now extends its existing
-disabled-service list with `modemmanager` and `5gmodem-mm-inhibit`.
+VT Modem uses the existing `network.modem.proto=t99w175qmi` interface.
+The image excludes 5G Modem, its alternate packages, and ModemManager.
+The build leaves OpenWrt's service enablement rules intact. It no longer
+overlays D-Bus activation, injects a modem profile, or bridges telemetry to
+a second dashboard. A retained 5G Modem configuration is left untouched
+and unused. The VT startup defaults disable the stock vnstat service to
+keep the existing VT traffic supervisor as the sole writer.
 
-The reviewed `port/rootfs-overlay` also blocks ModemManager D-Bus activation
-and sets the supported 5G Modem `auto_setup=0` option before coldplug. The
-first-boot service defaults repeat the disable and update that single option
-in restored settings, without changing the existing network interface.
-For upgrades retaining an old `auto_setup=1`, the modemswitch entrypoint also
-returns before loading helpers when called with `autosetup`; this closes the
-coldplug window before first-boot defaults run. Its source must match the pinned
-upstream SHA256, and all manual commands retain the original upstream body.
-The 5G Modem feed is pinned to v3.9.43 commit
-`548b8ff3f43fa6e60638cfe0f60cc8811a968494`.
+After `make defconfig`, `apply-modem-policy.py` rejects conflicting packages
+even if another dependency selected them. It checks the QMI drivers, HTTPS
+support, CA bundle and digest module. The pinned lpac recipe pulls in uqmi
+and its wwan dependency for eSIM tools. These helpers do not change the
+selected WAN protocol. `vt-lpac.py` checks the full libqmi UIM collection
+and the actual MIPS imports and exports. The target driver-list test
+does not contact an eUICC or prove the presence of a physical chip.
 
-`test-vt-modem-policy.py` executes exact pinned OpenWrt rootfs and rc.common
-fixtures: it reproduces the unwanted startup, then verifies disabled competing
-services, retained network/VT startup, and overlay application. Runtime
-validation rejects re-enabled services or altered/missing policy files in the
-actual image. Validator stderr is retained in the artifact reports, while any
-failed check still prevents publication of the sysupgrade image.
+The final runtime gate checks the extracted squashfs for the required
+executables and modules. It rejects leftover 5G Modem or ModemManager
+components, including inactive init scripts, LuCI entries, hotplug handlers
+and dangling links from an older build tree. Use a clean OpenWrt source
+tree when moving from a build that installed the old isolation overlays.
 
 ### Image structure and contents
 

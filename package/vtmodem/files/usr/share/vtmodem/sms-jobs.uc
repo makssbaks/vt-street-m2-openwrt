@@ -47,12 +47,54 @@ function sms_job_status(id) {
 			error: 'Job not found or expired; do not automatically repeat a write' };
 	return public_job(job);
 }
+
+// Keep the removable copy in its own 0600 file in tmpfs. Never expose the
+// recipient or text through job polling, or drop a retry ID on history delete.
+function sms_outbox() {
+	if (!access(JOB_DIR)) return { ok: false, error: 'SMS service unavailable' };
+	let jobs = [], messages = [], now = monotonic_ms();
+	for (let p in glob(JOB_DIR + '/*.sent')) {
+		let id = substr(p, length(JOB_DIR) + 1, 32);
+		if (!valid_id(id) || p != JOB_DIR + '/' + id + '.sent') continue;
+		let job = read_json(JOB_DIR + '/' + id + '.json', 262144);
+		if (job?.state == 'done' && job.id == id && job.kind == 'send' &&
+			now - job.finished_ms <= RETAIN_MS)
+			push(jobs, job);
+	}
+	sort(jobs, (a, b) => b.finished_ms - a.finished_ms);
+	// Bound the ubus reply even in the worst case of long, escaped messages.
+	let budget = 196608;
+	for (let job in jobs) {
+		let copy = read_json(JOB_DIR + '/' + job.id + '.sent');
+		if (type(copy?.phone) != 'string' || type(copy.text) != 'string') continue;
+		let entry = { id: job.id, created_at: job.created_at, phone: copy.phone,
+			text: copy.text, result: job.result };
+		budget -= length(sprintf('%J', entry));
+		if (budget < 0) break;
+		push(messages, entry);
+	}
+	return { ok: true, messages, truncated: budget < 0 };
+}
+function sms_forget(id) {
+	if (!valid_id(id)) return { ok: false, error: 'Invalid message id' };
+	let job = read_json(JOB_DIR + '/' + id + '.json', 262144);
+	if (job?.state != 'done' || job.id != id || job.kind != 'send')
+		return { ok: false, error: 'No completed outgoing message with this id' };
+	let path = JOB_DIR + '/' + id + '.sent';
+	if (!unlink(path) && access(path)) return { ok: false, error: 'Cannot delete history entry' };
+	return { ok: true };
+}
 function prune_jobs(now) {
 	let count = 0;
 	for (let p in glob(JOB_DIR + '/*.json')) {
 		let job = read_json(p, 262144);
-		if (job?.state == 'done' && now - job.finished_ms > (job.kind == 'list' ? 300000 : RETAIN_MS))
+		if (job?.state == 'done' && now - job.finished_ms > (job.kind == 'list' ? 300000 : RETAIN_MS)) {
+			if (job.kind == 'send' && valid_id(job.id)) {
+				unlink(JOB_DIR + '/' + job.id + '.sent');
+				unlink(JOB_DIR + '/' + job.id + '.sent.new');
+			}
 			unlink(p);
+		}
 		else count++;
 	}
 	return count;
@@ -123,6 +165,14 @@ function sms_start(kind, args, modem) {
 }
 function finish_job(job, result) {
 	job.state = 'done'; job.result = result; job.finished_ms = monotonic_ms();
+	if (job.kind == 'send' && job.args && valid_id(job.id)) {
+		// A full tmpfs must not cause another attempt to send a message.
+		let path = JOB_DIR + '/' + job.id + '.sent';
+		if (!write_json(path, { phone: job.args.phone, text: job.args.text })) {
+			unlink(path + '.new');
+			result.history_error = true;
+		}
+	}
 	// Erase message text, phone and full fingerprints from terminal requests.
 	// Results remain private until garbage collection; list results contain SMS.
 	job.args = null;
@@ -212,5 +262,5 @@ function run_sms_job(job, modem, runner, now) {
 	}
 	return result;
 }
-export { JOB_DIR, ACTIVE_DIR, valid_id, validate_request, public_job, sms_start,
+export { JOB_DIR, ACTIVE_DIR, valid_id, validate_request, public_job, sms_start, sms_outbox, sms_forget,
 	sms_job_status, active_job, finish_job, recover_interrupted_job, recover_orphaned_claim, maintain_jobs, run_sms_job };

@@ -3,6 +3,7 @@
 import { CACHE_DIR, read_json, detect_modem, write_json, monotonic_ms } from './telemetry-cache.uc';
 import { JOB_DIR, active_job, finish_job, recover_interrupted_job, recover_orphaned_claim, maintain_jobs, run_sms_job } from './sms-jobs.uc';
 import { parse_scan, worker_command, specs, new_cache, same_endpoints, collect_round } from './collector-core.uc';
+import { run_esim } from './esim.uc';
 
 // The shell launcher owns the inherited singleton flock. Child commands keep
 // that descriptor too: a replacement daemon cannot overlap an orphaned worker.
@@ -57,6 +58,7 @@ while (true) {
 		cache = null;
 		continue;
 	}
+	if (!job) run_esim(modem, worker_command);
 	if (job?.state == 'queued') {
 		cache.busy = 'sms'; publish(cache);
 		job.state = 'running';

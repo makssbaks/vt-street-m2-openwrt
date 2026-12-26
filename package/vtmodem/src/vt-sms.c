@@ -622,19 +622,51 @@ static int setup_sms(int fd, char *buf)
     if (at_cmd(fd, "AT+CPMS=\"MT\"", buf, IO_BUF, 3000) < 0) {
         if (at_cmd(fd, "AT+CPMS=\"SM\"", buf, IO_BUF, 3000) < 0)
             return -1;
+        return 1; /* fallback to SIM-only storage */
     }
     return 0;
 }
 
-static int list_sms(const char *dev)
+/* The notifier must never bind a cached list to a replacement SIM. Keep
+ * both identity reads and CMGL within the same modem transaction. */
+static int current_sim(int fd, char *buf, char out[21])
+{
+    if (at_cmd(fd, "AT+ICCID", buf, IO_BUF, 1800) < 0) return 0;
+    char *start = strstr(buf, "ICCID:");
+    if (!start) return 0;
+    start += 6;
+    start += strspn(start, " \t");
+    size_t n = strspn(start, "0123456789");
+    if (n != 19 && n != 20) return 0;
+    char *end = start + n;
+    if (n == 19 && (*end == 'f' || *end == 'F')) end++;
+    if (*end != '\r' && *end != '\n') return 0;
+    memcpy(out, start, n);
+    out[n] = 0;
+    return 1;
+}
+
+static int list_sms(const char *dev, int notify)
 {
     struct termios old;
     int fd = serial_open(dev, &old);
     if (fd < 0) { json_error(strerror(errno)); return 1; }
     char *buf = calloc(1, IO_BUF);
     if (!buf) { serial_close(fd,&old); json_error("out of memory"); return 1; }
-    if (setup_sms(fd, buf) < 0 || at_cmd(fd, "AT+CMGL=4", buf, IO_BUF, SMS_TIMEOUT_MS) < 0) {
+    char sim[21] = {0};
+    int storage = setup_sms(fd, buf);
+    if (storage < 0 || (notify && !current_sim(fd, buf, sim)) ||
+        at_cmd(fd, "AT+CMGL=4", buf, IO_BUF, SMS_TIMEOUT_MS) < 0) {
         free(buf); serial_close(fd,&old); json_error("SMS list failed"); return 2;
+    }
+    if (notify) {
+        char after[21] = {0};
+        char *probe = calloc(1, IO_BUF);
+        int same = probe && current_sim(fd, probe, after) && !strcmp(sim, after);
+        free(probe);
+        if (!same) {
+            free(buf); serial_close(fd,&old); json_error("SIM identity unavailable or changed"); return 2;
+        }
     }
     serial_close(fd,&old);
 
@@ -660,7 +692,8 @@ static int list_sms(const char *dev)
         }
     }
 
-    fputs("{\"ok\":true,\"messages\":[", stdout);
+    if (notify) printf("{\"ok\":true,\"sim\":\"%s\",\"storage\":\"%s\",\"messages\":[", sim, storage ? "SM" : "MT");
+    else fputs("{\"ok\":true,\"messages\":[", stdout);
     for (int i = 0; i < count; i++) {
         if (i) putchar(',');
         printf("{\"id\":%d,\"sender\":", msgs[i].id); json_string(msgs[i].sender);
@@ -946,7 +979,7 @@ done:
 
 static void usage(const char *p)
 {
-    fprintf(stderr, "usage: %s [-d device] [-t total_timeout_ms] list | delete <id> <expected_pdu> | send <phone> <text>\n", p);
+    fprintf(stderr, "usage: %s [-d device] [-t total_timeout_ms] list | list-forward | delete <id> <expected_pdu> | send <phone> <text>\n", p);
 }
 
 int main(int argc, char **argv)
@@ -968,7 +1001,8 @@ int main(int argc, char **argv)
         a += 2;
     }
     if (a >= argc) { usage(argv[0]); return 64; }
-    int is_send = !strcmp(argv[a], "send"), is_list = !strcmp(argv[a], "list");
+    int notify = !strcmp(argv[a], "list-forward");
+    int is_send = !strcmp(argv[a], "send"), is_list = notify || !strcmp(argv[a], "list");
     int is_delete = !strcmp(argv[a], "delete");
     if ((is_send && a + 3 != argc) || (is_list && a + 1 != argc) ||
         (is_delete && a + 3 != argc) || (!is_send && !is_list && !is_delete)) {
@@ -988,7 +1022,7 @@ int main(int argc, char **argv)
     int lockfd = acquire_lock();
     if (lockfd < 0) { json_error("modem lock unavailable before deadline"); return 75; }
     int rc = is_send ? send_sms(dev, argv[a + 1], argv[a + 2]) :
-             is_delete ? delete_sms(dev, (int)id, argv[a + 2]) : list_sms(dev);
+             is_delete ? delete_sms(dev, (int)id, argv[a + 2]) : list_sms(dev, notify);
     close(lockfd);
     return rc;
 }

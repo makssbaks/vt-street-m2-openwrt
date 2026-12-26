@@ -123,6 +123,50 @@ function mixed_radio(out) {
 	return band ? { wcdma: band[1] } : parse_radio(out);
 }
 
+// AT^CA_INFO? lists carriers but has no SCell activation field. qmicli
+// prints either a numbered SCell array or a single unnumbered legacy SCell.
+// Only an explicit empty array means no secondary cells were reported.
+function parse_cphy(out) {
+	let result = { primary: null, secondary: [] }, cell = null, empty = false;
+	for (let raw in split(out, '\n')) {
+		let line = trim(raw);
+		if (line == 'Primary Cell Info') {
+			if (result.primary) return null;
+			cell = result.primary = {};
+			continue;
+		}
+		if (line == 'No Secondary Cells') {
+			empty = true;
+			cell = null;
+			continue;
+		}
+		if (match(line, /^Secondary Cell( [0-9]+)? Info$/)) {
+			if (length(result.secondary) >= 32) return null;
+			cell = {};
+			push(result.secondary, cell);
+			continue;
+		}
+		if (!cell) continue;
+		let m = match(line, /^Physical Cell ID: *'([0-9]+)'$/);
+		if (m && +m[1] <= 503) cell.pci = +m[1];
+		m = match(line, /^RX Channel: *'([0-9]+)'/);
+		if (m && +m[1] <= 262143) cell.earfcn = +m[1];
+		m = match(line, /^LTE Band: *'eutran-([1-9][0-9]{0,2})'$/);
+		if (m) cell.band = +m[1];
+		m = match(line, /^DL Bandwidth: *'(1[.-]4|3|5|10|15|20)( MHz)?'$/);
+		if (m) cell.bandwidth_mhz = +replace(m[1], '-', '.');
+		m = match(line, /^State: *'(activated|deactivated|deconfigured)'$/);
+		if (m) cell.state = m[1];
+	}
+	if (!result.primary || !result.primary.band || result.primary.pci == null ||
+	    result.primary.earfcn == null || (empty && length(result.secondary))) return null;
+	for (let s in result.secondary) {
+		if (!s.state || (s.state != 'deconfigured' &&
+		    (!s.band || s.pci == null || s.earfcn == null))) return null;
+	}
+	return { ...result.primary, secondary: empty || length(result.secondary) ? result.secondary : null };
+}
+
 function specs(modem) {
 	let result = [];
 	function at(name, command, prefix, seconds, parser) {
@@ -134,12 +178,12 @@ function specs(modem) {
 		if (modem.control_device == '/dev/cdc-wdm0') {
 			push(result, { name: 'qmi_signal', seconds: 5, max_age: 15,
 				argv: [ '/usr/bin/qmicli', '-d', '/dev/cdc-wdm0', '-p', '--nas-get-signal-info' ], parse: mixed_signal });
-			push(result, { name: 'qmi_radio', seconds: 30, max_age: 90,
-				argv: [ '/usr/bin/qmicli', '-d', '/dev/cdc-wdm0', '-p', '--nas-get-rf-band-info' ], parse: mixed_radio });
 			push(result, { name: 'location', seconds: 5, max_age: 15,
 				argv: [ '/usr/bin/qmicli', '-d', '/dev/cdc-wdm0', '-p', '--nas-get-cell-location-info' ], parse: parse_location });
 			push(result, { name: 'serving', seconds: 10, max_age: 20,
 				argv: [ '/usr/bin/qmicli', '-d', '/dev/cdc-wdm0', '-p', '--nas-get-serving-system' ], parse: parse_serving });
+			push(result, { name: 'qmi_radio', seconds: 30, max_age: 40,
+				argv: [ '/usr/bin/qmicli', '-d', '/dev/cdc-wdm0', '-p', '--nas-get-rf-band-info' ], parse: mixed_radio });
 		}
 		at('registration_ps', 'AT+CGREG?', '+CGREG:', 15);
 		at('registration_cs', 'AT+CREG?', '+CREG:', 15);
@@ -211,6 +255,12 @@ function apply_sample(cache, spec, reply, now, wall) {
 	src.max_age = spec.max_age;
 	let value = null;
 	if (reply.ok) try { value = spec.parse(reply.output); } catch (e) {}
+	if (spec.name == 'serving' && cache.status.qmi_radio?.secondary != null) {
+		let prev = cache.status.serving;
+		if (value?.rat != 'lte' || value['Registration state'] != 'registered' ||
+		    prev?.MCC != value.MCC || prev?.MNC != value.MNC)
+			cache.status.qmi_radio.secondary = null;
+	}
 	if (value != null) {
 		cache.status[spec.name] = value;
 		src.monotonic_ms = now; src.updated_at = wall; src.error = null;
@@ -224,6 +274,17 @@ function collect_round(cache, modem, queries, attempted, runner, now, wall, inte
 	let due = due_queries(queries, attempted, now());
 	for (let spec in due) {
 		if (interrupted() || end - now() < 200) break;
+		// Reuse the RF slot, not a second NAS client. CPHY also supplies
+		// primary-band info. Keep standard RF for 3G or unsupported modems.
+		let cphy = false;
+		if (modem.type == 't99w175' && spec.name == 'qmi_radio') {
+			let net = cache.status.serving, src = cache.sources.serving;
+			cphy = net?.rat == 'lte' && net['Registration state'] == 'registered' &&
+				src && !src.error && now() - src.monotonic_ms <= 20000 &&
+				now() >= (attempted.cphy_retry ?? 0);
+			if (cphy) spec = { ...spec, parse: parse_cphy, argv: [
+				'/usr/bin/qmicli', '-d', '/dev/cdc-wdm0', '-p', '--nas-get-lte-cphy-ca-info' ] };
+		}
 		let budget = min(1500, end - now());
 		// AT helper's own global deadline must fit the supervisor budget.
 		let argv = [];
@@ -237,6 +298,7 @@ function collect_round(cache, modem, queries, attempted, runner, now, wall, inte
 		let reply = runner(argv, budget);
 		attempted[spec.name] = now();
 		apply_sample(cache, spec, reply, now(), wall());
+		if (cphy && cache.sources.qmi_radio.error) attempted.cphy_retry = now() + 300000;
 		publish(cache);
 	}
 	if (modem.type == 't99w175') {

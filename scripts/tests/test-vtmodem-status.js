@@ -30,7 +30,7 @@ function text(node) {
 
 function section(root, title) {
 	return root.children.find(node => node && node.attrs &&
-		node.attrs.class === 'cbi-section' && text(node.children[0]) === title).children[1];
+		node.attrs.class === 'cbi-section' && text(node.children[0]) === title).children[title === 'Обзор' ? 2 : 1];
 }
 
 function values(root, title) {
@@ -72,7 +72,7 @@ const radio = values(measured, 'Радиосеть и сота');
 assert.equal(radio['Диапазон LTE'], 'B3');
 assert.equal(radio.EARFCN, '1275');
 assert.equal(radio['Ширина канала'], '15 MHz');
-assert.equal(radio['Агрегация LTE'], '-');
+assert.equal(radio['Агрегация LTE'], 'Нет данных');
 assert.deepEqual(carrierRows(measured), []);
 
 const carriers = render({
@@ -97,7 +97,8 @@ assert.equal(values(carriers, 'Сигнал').SNR, '4.4 dB');
 assert.equal(values(carriers, 'Сигнал').RSRP, '-107 dBm');
 assert.equal(values(carriers, 'Сигнал')['Температура'], '29 °C');
 assert.equal(signalNote(carriers, 'Температура'), 'TSENS; PA: 30 °C; Корпус: 28 °C');
-assert.equal(values(carriers, 'Радиосеть и сота')['Агрегация LTE'], 'B3 / 15 MHz + B1 / 10 MHz');
+assert.equal(values(carriers, 'Радиосеть и сота')['Агрегация LTE'], 'Активация не подтверждена');
+assert.equal(values(carriers, 'Радиосеть и сота')['Список несущих · AT^CA_INFO?'], 'PCC B3 / 15 MHz · SCC1 B1 / 10 MHz');
 assert.equal(values(carriers, 'Радиосеть и сота')['Идентификатор соты'], '118667785');
 assert.equal(values(carriers, 'Радиосеть и сота').TAC, '1446');
 assert.equal(values(carriers, 'Радиосеть и сота')['Мощность передачи'], '12 dBm');
@@ -119,7 +120,7 @@ const partialCarriers = render({
 });
 assert.equal(values(partialCarriers, 'Сигнал')['Температура'], '-');
 assert.equal(signalNote(partialCarriers, 'Температура'), 'TSENS; PA: 0 °C; Корпус: 28.5 °C');
-assert.equal(values(partialCarriers, 'Радиосеть и сота')['Агрегация LTE'], '-');
+assert.equal(values(partialCarriers, 'Радиосеть и сота')['Агрегация LTE'], 'Нет данных');
 assert.equal(values(partialCarriers, 'Радиосеть и сота')['Идентификатор соты'], '-');
 assert.equal(values(partialCarriers, 'Радиосеть и сота')['Мощность передачи'], '0 dBm');
 assert.deepEqual(carrierRows(partialCarriers), [
@@ -128,7 +129,7 @@ assert.deepEqual(carrierRows(partialCarriers), [
 
 const unavailable = render({ t99_temperature: null, t99_ca: null, t99_radio: null });
 assert.equal(values(unavailable, 'Сигнал')['Температура'], '-');
-assert.equal(values(unavailable, 'Радиосеть и сота')['Агрегация LTE'], '-');
+assert.equal(values(unavailable, 'Радиосеть и сота')['Агрегация LTE'], 'Нет данных');
 assert.deepEqual(carrierRows(unavailable), []);
 assert.match(text(unavailable), /Измерения несущих недоступны/);
 
@@ -297,3 +298,32 @@ const expired = render({ ...umtsFixture, telemetry: { sources: {
 	location: { stale: true }, qmi_signal: { error: 'query_failed' }
 } } });
 assert.doesNotMatch(text(expired), /621800|-113 dBm|-101 dBm|1591/);
+
+const tele2 = {
+	serving: { rat: 'lte', MCC: '250', MNC: '20', 'Registration state': 'registered' },
+	location: { rat: 'lte', channel: 1275, code: 213 },
+	telemetry: { sources: { qmi_radio: { age_seconds: 4, updated_at: 1700000000 } } },
+	qmi_radio: { band: 3, earfcn: 1275, pci: 213, bandwidth_mhz: 15,
+		secondary: [{ band: 20, state: 'activated' }, { band: 7, state: 'deactivated' }] },
+	t99_ca: [{ role: 'pcc', band: 3, bandwidth_mhz: 15 }, { role: 'scc1', band: 20, bandwidth_mhz: 10 }]
+};
+function lte(overrides) {
+	return values(render({ ...tele2, ...overrides }), 'Радиосеть и сота');
+}
+assert.match(lte()['Агрегация LTE'], /^Активна при замере · B3 \+ B20 · QMI · /);
+assert.match(lte()['Дополнительные несущие · QMI'], /B20 — активна · B7 — настроена, неактивна/);
+for (const secondary of [[], [{ band: 20, state: 'deactivated' }], [{ band: 20, state: 'deconfigured' }]]) {
+	const result = lte({ qmi_radio: { ...tele2.qmi_radio, secondary } });
+	assert.match(result['Агрегация LTE'], /^Неактивна при замере/);
+	assert.match(result['Список несущих · AT^CA_INFO?'], /SCC1 B20/);
+}
+for (const change of [
+	{ location: { rat: 'lte', channel: 1275, code: 215 } },
+	{ t99_radio: { cells: [{ role: 'primary', band: 20, earfcn: 6350, pci: 213 }] } },
+	{ serving: { rat: 'lte', 'Registration state': 'not-registered-searching' } },
+	{ telemetry: { stale: true, sources: tele2.telemetry.sources } },
+	{ telemetry: { sources: { qmi_radio: { age_seconds: 1, error: 'query_failed' } } } },
+	{ telemetry: { sources: { qmi_radio: { age_seconds: 41 } } } },
+	{ telemetry: null }
+]) assert.doesNotMatch(lte(change)['Агрегация LTE'], /B3 \+ B20/);
+assert.equal(lte({ telemetry: { sources: { t99_ca: { age_seconds: 41 } } } })['Список несущих · AT^CA_INFO?'], '-');

@@ -1,37 +1,44 @@
 {
-  "admin/status/vtmodem": {
+  "admin/vtmodem": {
     "title": "VT Modem",
-    "order": 80,
+    "order": 30,
     "action": {
-      "type": "firstchild"
+      "type": "firstchild",
+      "recurse": true
     },
     "depends": {
-      "acl": [ "luci-app-vtmodem" ]
+      "acl": [
+        "luci-app-vtmodem"
+      ]
     }
   },
-  "admin/status/vtmodem/status": {
-    "title": "Status",
+  "admin/vtmodem/status": {
+    "title": "Сеть",
     "order": 10,
     "action": {
       "type": "view",
       "path": "vtmodem/status"
     },
     "depends": {
-      "acl": [ "luci-app-vtmodem" ]
+      "acl": [
+        "luci-app-vtmodem"
+      ]
     }
   },
-  "admin/status/vtmodem/radio": {
-    "title": "Radio",
+  "admin/vtmodem/radio": {
+    "title": "Радио",
     "order": 20,
     "action": {
       "type": "view",
       "path": "vtmodem/radio"
     },
     "depends": {
-      "acl": [ "luci-app-vtmodem" ]
+      "acl": [
+        "luci-app-vtmodem"
+      ]
     }
   },
-  "admin/status/vtmodem/sms": {
+  "admin/vtmodem/sms": {
     "title": "SMS",
     "order": 30,
     "action": {
@@ -39,7 +46,48 @@
       "path": "vtmodem/sms"
     },
     "depends": {
-      "acl": [ "luci-app-vtmodem" ]
+      "acl": [
+        "luci-app-vtmodem"
+      ]
+    }
+  },
+  "admin/vtmodem/telegram": {
+    "title": "Telegram",
+    "order": 40,
+    "action": {
+      "type": "view",
+      "path": "vtmodem/telegram"
+    },
+    "depends": {
+      "acl": [
+        "luci-app-vtmodem"
+      ]
+    }
+  },
+  "admin/vtmodem/esim": {
+    "title": "eSIM",
+    "order": 50,
+    "action": {
+      "type": "view",
+      "path": "vtmodem/esim"
+    },
+    "depends": {
+      "acl": [
+        "luci-app-vtmodem"
+      ]
+    }
+  },
+  "admin/vtmodem/performance": {
+    "title": "Нагрузка",
+    "order": 60,
+    "action": {
+      "type": "view",
+      "path": "vtmodem/performance"
+    },
+    "depends": {
+      "acl": [
+        "luci-app-vtmodem"
+      ]
     }
   }
 }

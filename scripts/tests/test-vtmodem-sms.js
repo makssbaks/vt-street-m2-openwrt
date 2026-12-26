@@ -16,6 +16,8 @@ const part = (id, seq, body, time = '2026-09-13T10:00:00Z', overrides = {}) => (
 	sender: 'beeline', text: body, time, ...overrides
 });
 
+assert.equal(merge([part(1,1,'A',undefined,{source:1}),part(2,2,'B',undefined,{source:2})]).length,2,
+	'Never join archive segments belonging to two different modems');
 let result = plain(merge([part(2, 2, 'зачислен. 😀'), part(1, 1, 'Платёж ')]));
 assert.equal(result.length, 1);
 assert.equal(result[0].sender, 'beeline');
@@ -136,6 +138,7 @@ function harness(replies = {}, store = new Map()) {
 				setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key) }
 		}
 	};
+	context.vtNav = { header: id => context.E('h2', {}, [id]) };
 	vm.createContext(context);
 	vm.runInContext("String.format = function(t,...args) { let i = 0; return t.replace(/%[sd]/g, () => String(args[i++])); };", context);
 	const page = vm.runInContext('(function() {' + source + '})()', context);
@@ -404,6 +407,103 @@ const pendingKey = 'vtmodem.sms.pending.v1';
 	assert.equal(button(tree, 'Удалить').disabled, false);
 	assert.equal(button(tree, 'Отправить SMS').disabled, false);
 	assert.deepEqual(h.calls.map(c => c.method), ['sms_list_start', 'sms_job_status']);
+
+	// Verify tab navigation, local filtering, drafts and protected selection.
+	const search = (root, label) => nodes(root).find(n => n.attrs.type === 'search' && n.attrs.placeholder.includes(label));
+	const shown = root => nodes(root).find(n => n.attrs.class === 'cbi-section' && n.hidden === false);
+	const setField = (field, value) => { field.value = value; field.events.input(); };
+	const received = { id: 8, sender: '+777777', time: '2026-09-20T19:25:00',
+		text: '<b>Оплата</b>\nВторая строка', fingerprint: '00FF' };
+	h = harness({ sms_delete_start: () => done({ ok: true, deleted: 2, total: 2 }) });
+	tree = h.page.render({ ok: true, messages: [received, ...inbox.messages] });
+	assert.match(content(shown(tree)), /20\.09\.2026 · 19:25/);
+	assert.match(content(shown(tree)), /Получено частей: 2\/2/);
+	assert.equal(nodes(tree).filter(n => n.tag === 'article').length, 2);
+	const filter = search(tree, 'отправителю');
+	const selectAll = nodes(tree).find(n => n.attrs.type === 'checkbox');
+	const select = () => { selectAll.checked = true; selectAll.events.change(); };
+	select();
+	assert.match(content(tree), /Выбрано SMS: 2 · частей: 3/);
+	const staleSearchDelete = button(tree, 'Удалить');
+	setField(filter, 'оплаТА');
+	assert.equal(button(tree, 'Удалить выбранные').disabled, true, 'Filtering clears hidden selection');
+	assert(!content(shown(tree)).includes('beeline'));
+	await staleSearchDelete.attrs.click();
+	await button(shown(tree), 'Ответить').attrs.click();
+	const recipient = nodes(tree).find(n => n.attrs.type === 'tel');
+	const message = nodes(tree).find(n => n.tag === 'textarea');
+	assert.equal(recipient.value, received.sender);
+	assert.equal(message.value, '');
+	assert(button(shown(tree), 'Отправить SMS'));
+	setField(message, 'Мой черновик');
+	await button(tree, 'Входящие').attrs.click();
+	h.confirm(false);
+	await button(shown(tree), 'Переслать').attrs.click();
+	assert.equal(message.value, 'Мой черновик', 'Forward cannot silently replace a draft');
+	h.confirm(true);
+	await button(shown(tree), 'Переслать').attrs.click();
+	assert.equal(message.value, received.text);
+	assert.equal(recipient.value, '', 'Forwarding requires an explicit new recipient');
+	await button(tree, 'Входящие').attrs.click();
+	setField(filter, 'BEELINE');
+	assert.equal(button(shown(tree), 'Ответить'), undefined, 'Alphanumeric sender is not a destination');
+	select();
+	assert.match(content(tree), /Выбрано SMS: 1 · частей: 2/);
+	assert.equal(h.calls.length, 0, 'Search, select, reply and forwarding do not contact the modem');
+	await button(tree, 'Удалить выбранные').attrs.click();
+	assert.deepEqual(h.calls, [{ method: 'sms_delete_start', args: [
+		[{ id: 5, fingerprint: '0011' }, { id: 6, fingerprint: '0022' }], id1
+	] }]);
+	assert.equal(button(tree, 'Удалить выбранные').disabled, true);
+
+	h = harness();
+	tree = h.page.render({ ok: true, messages: Array.from({ length: 65 }, (_, i) => ({ ...received, id: i })) });
+	const all = nodes(tree).find(n => n.attrs.type === 'checkbox');
+	all.checked = true; all.events.change();
+	assert.match(content(tree), /до 64 частей/);
+	assert.equal(button(tree, 'Удалить выбранные').disabled, true);
+	await button(tree, 'Удалить выбранные').attrs.click();
+	assert.equal(h.calls.length, 0, 'The client never breaks a large selection into multiple writes');
+
+	// The separate outgoing journal is fetched only when opened. Retrying an
+	// uncertain write requires explicit confirmation, even after reloading.
+	let outgoing = [{ id: id1, phone: '+123', text: 'Тест истории', created_at: 1798700000,
+		result: { ok: false, outcome_unknown: true, error: 'Данных нет' } }];
+	let archived = [received, ...inbox.messages];
+	h = harness({
+		sms_outbox: () => ({ ok: true, messages: outgoing }),
+		sms_forget: id => { assert.equal(id, id1); outgoing = []; return { ok: true }; },
+		sms_archive: () => ({ ok: true, messages: archived })
+	});
+	tree = h.page.render(empty);
+	await button(tree, 'Исходящие').attrs.click();
+	assert.deepEqual(h.calls.map(c => c.method), ['sms_outbox']);
+	assert.match(content(shown(tree)), /Тест истории.*неизвестен/);
+	setField(search(tree, 'получателю'), 'другая строка');
+	assert.match(content(shown(tree)), /Совпадений нет/);
+	setField(search(tree, 'получателю'), '123');
+	await button(shown(tree), 'В черновик').attrs.click();
+	assert.equal(nodes(tree).find(n => n.attrs.type === 'tel').value, '+123');
+	h.confirm(false);
+	await button(shown(tree), 'Отправить SMS').attrs.click();
+	assert.equal(h.calls.length, 1, 'No automatic resend of a partial or uncertain outgoing message');
+	assert.equal(h.store.size, 0);
+	h.confirm(true);
+	await button(tree, 'Исходящие').attrs.click();
+	await button(shown(tree), 'Убрать из истории').attrs.click();
+	assert.match(content(shown(tree)), /нет исходящих/);
+	assert.deepEqual(h.calls.map(c => c.method), ['sms_outbox', 'sms_outbox', 'sms_forget', 'sms_outbox']);
+	await button(tree, 'Архив').attrs.click();
+	assert.match(content(shown(tree)), /только для чтения.*Оплата.*beeline.*AB/s);
+	assert(!button(shown(tree), 'Удалить'));
+	assert(!nodes(shown(tree)).some(n => n.attrs.type === 'checkbox'));
+	setField(search(tree, 'архиву'), 'beeline');
+	assert(!content(shown(tree)).includes('Оплата'));
+	archived = [];
+	await button(shown(tree), 'Обновить архив').attrs.click();
+	assert.match(content(shown(tree)), /В резервной копии нет архива SMS 5G Modem/);
+	assert.deepEqual(h.calls.slice(-2).map(c => c.method), ['sms_archive', 'sms_archive']);
+	assert.equal(h.store.size, 0, 'History and archive never get cached in session storage');
 
 	console.log('VT_MODEM_SMS_TESTS_OK');
 })().catch(error => { console.error(error); process.exitCode = 1; });

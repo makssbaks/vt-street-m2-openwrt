@@ -116,6 +116,7 @@ bash "$REPO_DIR/scripts/test-vtmodem-target.sh" "$TMP/firmware-root" 2>&1 \
   | tee "$ARTIFACT_DIR/TARGET_TESTS.txt" | tee -a "$ARTIFACT_DIR/VALIDATION.txt"
 # Promote the candidate images only after every validation gate has passed.
 cp -a "$TARGET_DIR"/* "$ARTIFACT_DIR"/
+cp "$REPO_DIR/scripts/prepare-vt-sms-upgrade.sh" "$ARTIFACT_DIR"/
 
 {
   echo

@@ -92,11 +92,6 @@ class WorkflowFixture:
         write(self.port / '.gitignore', 'openwrt/\nartifacts/\n')
         write(self.port / 'package/vtmodem/Makefile',
               (ROOT / 'package/vtmodem/Makefile').read_text())
-        modem = self.openwrt / 'feeds/modem'
-        write(modem / 'luci-app-5gmodem/Makefile', 'PKG_VERSION:=3.9.43\nPKG_RELEASE:=1\n')
-        self.modem_head = commit(modem)
-        workflow = WORKFLOW.read_text().replace('548b8ff3f43fa6e60638cfe0f60cc8811a968494', self.modem_head)
-        write(self.port / '.github/workflows/build-openwrt.yml', workflow)
         shutil.copytree(ROOT / 'port/patches/vnstat2', self.port / 'port/patches/vnstat2')
         write(self.port / 'scripts/build-identity.py',
               (ROOT / 'scripts/build-identity.py').read_text())
@@ -147,10 +142,11 @@ class BuildWorkflowTests(unittest.TestCase):
                 identity = json.loads((fixture.openwrt / 'files/etc/vt-build.json').read_text())
                 self.assertEqual(identity['source_commit'], fixture.head)
                 self.assertEqual(identity['build_run'], 50)
-                self.assertEqual(identity['modem_feed'], {'commit': fixture.modem_head, 'version': '3.9.43-1'})
+                self.assertNotIn('modem_feed', identity)
+                self.assertEqual(len(identity['feeds']), 5)
                 self.assertTrue((fixture.port / 'artifacts/VALIDATION.txt').is_file())
 
-    def test_reject_wrong_run_or_contaminated_modem_feed(self):
+    def test_reject_wrong_run_or_contaminated_luci_feed(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture = WorkflowFixture(directory)
             first = fixture.run(run_block(APPLY_STEP))
@@ -162,11 +158,11 @@ class BuildWorkflowTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('source/feeds/run', result.stderr)
             stamp.write_text(original)
-            feed = fixture.openwrt / 'feeds/modem'
-            write(feed / 'luci-app-5gmodem/Makefile', 'PKG_RELEASE:=99\n')
+            feed = fixture.openwrt / 'feeds/luci'
+            write(feed / 'tracked', 'changed\n')
             result = fixture.run(run_block(COLLECT_STEP))
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn('modified tracked 5G Modem', result.stderr)
+            self.assertIn('luci feed has modified tracked source', result.stderr)
             commit(feed)
             result = fixture.run(run_block(COLLECT_STEP))
             self.assertNotEqual(result.returncode, 0)

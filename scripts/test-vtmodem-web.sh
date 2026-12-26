@@ -32,6 +32,9 @@ for VT_TEST in \
   test-vtmodem-status-refresh.js \
   test-vtmodem-dashboard.js \
   test-vtmodem-status-view.js \
+  test-vtmodem-esim.js \
+  test-vtmodem-performance.js \
+  test-vtmodem-forward.js \
   test-vtmodem-sms.js \
   test-vtmodem-radio-controls.js \
   test-vtmodem-connection.js; do
@@ -49,6 +52,9 @@ for VT_TEST in \
   test-t99-control.uc \
   test-t99-control-rpc.uc \
   test-vtmodem-collector.uc \
+  test-vtmodem-esim.uc \
+  test-vtmodem-performance.uc \
+  test-vtmodem-forward.uc \
   test-vtmodem-sms-jobs.uc \
   test-vtmodem-traffic.uc \
   test-vtmodem-connection.uc; do
@@ -70,6 +76,7 @@ for VT_TEST in \
   scripts/tests/test-vt-mac.py \
   scripts/tests/test-vnstat-flush-patch.py \
   scripts/tests/test-vt-traffic-service.py \
+  scripts/tests/test-vt-modem-policy.py \
   scripts/tests/test-vt-stability.py \
   scripts/tests/test-vt-runtime.py; do
   printf 'Running %s\n' "$VT_TEST"

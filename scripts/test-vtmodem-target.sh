@@ -22,9 +22,12 @@ drivers = report["payload"]["LPAC_APDU"]
 if not isinstance(drivers, list) or not {"qmi", "uqmi"}.issubset(drivers):
     raise SystemExit("Missing QMI or UQMI driver in target lpac")
 '
-for test in test-t99-control.uc test-vtmodem-sms-jobs.uc test-t99-control-rpc.uc test-vtmodem-connection.uc test-vtmodem-collector.uc; do
+for test in test-t99-control.uc test-vtmodem-sms-jobs.uc test-t99-control-rpc.uc test-vtmodem-connection.uc test-vtmodem-collector.uc test-vtmodem-esim.uc test-vtmodem-forward.uc; do
   echo "===== ACTUAL MIPS/MUSL $test ====="
   timeout --kill-after=5s 30s "$QEMU" -L "$ROOT" "$ROOT/usr/bin/ucode" \
     -L "$ROOT/usr/lib/ucode/*.so" "scripts/tests/$test"
 done
+# Parse the complete notifier with the actual packaged digest module.
+timeout --kill-after=5s 30s "$QEMU" -L "$ROOT" "$ROOT/usr/bin/ucode" \
+  -L "$ROOT/usr/lib/ucode/*.so" -c -o /dev/null package/vtmodem/files/usr/share/vtmodem/telegram-worker.uc
 echo VT_MODEM_TARGET_TESTS_OK

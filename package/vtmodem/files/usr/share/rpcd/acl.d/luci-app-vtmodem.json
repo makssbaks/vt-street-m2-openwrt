@@ -9,7 +9,9 @@
           "sms_list_start",
           "sms_job_status",
           "radio_status",
-          "connection_status"
+          "connection_status",
+          "esim_status",
+          "performance_status"
         ]
       }
     },
@@ -21,7 +23,14 @@
           "radio_apply",
           "diagnostic",
           "traffic_confirm_time",
-          "connection_action"
+          "connection_action",
+          "sms_outbox",
+          "sms_forget",
+          "sms_archive",
+          "telegram_status",
+          "telegram_save",
+          "telegram_test",
+          "esim_start"
         ]
       }
     }

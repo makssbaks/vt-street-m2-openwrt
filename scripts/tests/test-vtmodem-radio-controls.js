@@ -72,6 +72,7 @@ function harness(options = {}) {
 				json: () => ({jsonrpc: '2.0', id: message.id, result: [0, value]})}));
 		}}
 	};
+	context.vtNav = { header: id => context.E('h2', {}, [id]) };
 	vm.createContext(context);
 	const helpers = vm.runInContext('(function() {' + source.slice(0, source.indexOf('return view.extend(')) +
 		'; return { normalizeStatus, validateAction, radioRPC }; })()', context);

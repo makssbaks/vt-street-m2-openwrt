@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=vtmodem
-PKG_RELEASE:=25
+PKG_RELEASE:=26
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -9,14 +9,14 @@ define Package/vtmodem
   SECTION:=utils
   CATEGORY:=Utilities
   TITLE:=VT-STREET-M2 modem backend and LuCI interface
-  DEPENDS:=+flock +jsonfilter +luci-base +rpcd +rpcd-mod-ucode +qmi-utils +ucode +ucode-mod-fs +vnstat2 +libsqlite3 +kmod-usb-acm +kmod-usb-net-cdc-ncm +kmod-usb-net-qmi-wwan +kmod-usb-serial-option
+  DEPENDS:=+flock +jsonfilter +luci-base +rpcd +rpcd-mod-ucode +qmi-utils +ucode +ucode-mod-fs +ucode-mod-digest +ucode-mod-uci +curl +ca-bundle +vnstat2 +libsqlite3 +kmod-usb-acm +kmod-usb-net-cdc-ncm +kmod-usb-net-qmi-wwan +kmod-usb-serial-option
 endef
 
 define Package/vtmodem/description
   Vendor-independent modem backend for VT-STREET-M2.
   Supports Fibocom L860-GL-16, Dell/Foxconn T99W175 and Dell DW5821e/T77W968.
   Provides modem telemetry, automatic QMI USB reconciliation, QMI networking
-  and T99W175 SMS PDU operations.
+  T99W175 SMS with opt-in Telegram forwarding and eSIM detection.
 endef
 
 define Build/Prepare
@@ -67,7 +67,7 @@ define Package/vtmodem/install
 
 	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
 	$(INSTALL_DATA) ./files/lib/upgrade/vtmodem-traffic.sh $(1)/lib/upgrade/vtmodem-traffic.sh
-	$(INSTALL_DATA) ./files/lib/upgrade/keep.d/vtmodem-traffic $(1)/lib/upgrade/keep.d/vtmodem-traffic
+	$(INSTALL_DATA) ./files/lib/upgrade/keep.d/* $(1)/lib/upgrade/keep.d/
 
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
 	$(INSTALL_BIN) ./files/etc/uci-defaults/20-vt-mac \
@@ -98,14 +98,10 @@ define Package/vtmodem/install
 		$(1)/www/luci-static/resources/protocol/t99w175qmi.js
 
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/vtmodem
-	$(INSTALL_DATA) ./files/www/luci-static/resources/vtmodem/connection.js $(1)/www/luci-static/resources/vtmodem/connection.js
+	$(INSTALL_DATA) ./files/www/luci-static/resources/vtmodem/*.js $(1)/www/luci-static/resources/vtmodem/
 
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/vtmodem
-	$(INSTALL_DATA) ./files/www/luci-static/resources/view/vtmodem/radio.js $(1)/www/luci-static/resources/view/vtmodem/radio.js
-	$(INSTALL_DATA) ./files/www/luci-static/resources/view/vtmodem/status.js \
-		$(1)/www/luci-static/resources/view/vtmodem/status.js
-	$(INSTALL_DATA) ./files/www/luci-static/resources/view/vtmodem/sms.js \
-		$(1)/www/luci-static/resources/view/vtmodem/sms.js
+	$(INSTALL_DATA) ./files/www/luci-static/resources/view/vtmodem/*.js $(1)/www/luci-static/resources/view/vtmodem/
 endef
 
 $(eval $(call BuildPackage,vtmodem))

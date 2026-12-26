@@ -94,8 +94,8 @@ function harness(automatic = {}) {
 		constructor(...args) { super(...(args.length ? args : [now])); }
 		static now() { return now; }
 	}
-	const page = new Function('view', 'rpc', '_', 'E', 'document', 'window', 'MutationObserver', 'Date', 'connection', source)(
-		{ extend: value => value }, { declare: ({ method }) => (...args) => {
+	const page = new Function('vtNav', 'view', 'rpc', '_', 'E', 'document', 'window', 'MutationObserver', 'Date', 'connection', source)(
+		{ header: id => element('h2', {}, [id]) }, { extend: value => value }, { declare: ({ method }) => (...args) => {
 			const q = { ...deferred(), method, args, at: now };
 			queries.push(q);
 			if (automatic[method]) Promise.resolve().then(() => automatic[method](now, ...args)).then(q.resolve, q.reject);

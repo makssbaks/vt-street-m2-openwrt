@@ -1,5 +1,6 @@
 'use strict';
 'require view';
+'require vtmodem.navigation as vtNav';
 'require rpc';
 'require vtmodem.connection as connection';
 
@@ -119,12 +120,44 @@ function bandName(v) {
 	return band === '-' ? '-' : 'B' + band;
 }
 
-function carrierCombination(carriers) {
-	if (!Array.isArray(carriers) || !carriers.length)
-		return '-';
-	return carriers.map(function(carrier) {
-		return bandName(carrier.band) + ' / ' + measurement(carrier.bandwidth_mhz, 'MHz');
-	}).join(' + ');
+// AT^DEBUG? measurements and AT^CA_INFO? carrier lists are independent of
+// activation. Only one QMI CPHY sample can supply both PCC and active SCCs.
+function carrierReadings(s) {
+	var rf = record(s.qmi_radio), net = record(s.serving), loc = record(s.location);
+	var cells = record(s.t99_radio).cells, src = sourceInfo(s, 'qmi_radio');
+	var primary = Array.isArray(cells) && cells.find(function(c) { return c.role === 'primary'; });
+	var info = { radio: primary || rf, summary: _('Нет данных'), states: '-', at: '-' };
+	function stamp(source) {
+		return Number.isFinite(source.updated_at) ? ' · ' + new Date(source.updated_at * 1000).toLocaleTimeString() : '';
+	}
+	if (net.rat === 'none' || net['Registration state'] && net['Registration state'] !== 'registered')
+		return info;
+	var at = sourceInfo(s, 't99_ca');
+	if (Array.isArray(s.t99_ca) && s.t99_ca.length && !(at.age_seconds > 40)) {
+		info.at = s.t99_ca.map(function(c) {
+			return text(c.role).toUpperCase() + ' ' + bandName(c.band) + ' / ' + measurement(c.bandwidth_mhz, 'MHz');
+		}).join(' · ') + stamp(at);
+		info.summary = _('Активация не подтверждена');
+	}
+	if (net.rat !== 'lte' || net['Registration state'] !== 'registered' ||
+		!Number.isFinite(src.age_seconds) || src.age_seconds < 0 || src.age_seconds > 40 ||
+		!Array.isArray(rf.secondary) || !Number.isFinite(rf.band)) return info;
+	// A new serving cell can arrive between two 30-second CPHY samples.
+	if ((primary && (primary.band !== rf.band || primary.earfcn !== rf.earfcn || primary.pci !== rf.pci)) ||
+		(loc.rat && (loc.rat !== 'lte' || loc.channel !== rf.earfcn || (loc.code != null && loc.code !== rf.pci)))) {
+		info.summary = _('Сота изменилась, ожидаем замер');
+		return info;
+	}
+	var states = { activated: _('активна'), deactivated: _('настроена, неактивна'),
+		deconfigured: _('исключена из конфигурации') };
+	var active = rf.secondary.filter(function(c) { return c.state === 'activated'; });
+	info.states = rf.secondary.length ? rf.secondary.map(function(c) {
+		return bandName(c.band) + ' — ' + (states[c.state] || _('состояние неизвестно'));
+	}).join(' · ') : _('Нет дополнительных несущих');
+	info.summary = (active.length ? _('Активна при замере') + ' · ' +
+		[rf].concat(active).map(function(c) { return bandName(c.band); }).join(' + ') :
+		_('Неактивна при замере')) + ' · QMI' + stamp(src);
+	return info;
 }
 
 function antennaSignal(values) {
@@ -245,20 +278,84 @@ function row(label, value, mono) {
 	]);
 }
 
+function level(label, value) {
+	var bounds = { RSSI:[-113,-55], RSRP:[-130,-75], RSRQ:[-20,-4],
+		SNR:[-10,30], RSCP:[-120,-65], 'Ec/Io':[-24,-2] }[label];
+	var v = parseFloat(value);
+	if (!bounds || !Number.isFinite(v)) return null;
+	return Math.max(0, Math.min(100, Math.round(100 * (v - bounds[0]) / (bounds[1] - bounds[0]))));
+}
+
 function card(label, value, note) {
-	return E('div', {
-		'style': 'border:1px solid rgba(127,127,127,.35); border-radius:8px; padding:14px; min-height:78px'
-	}, [
-		E('div', { 'style': 'font-size:.86rem; opacity:.7; margin-bottom:6px' }, [ label ]),
-		E('div', { 'style': 'font-size:1.22rem; font-weight:600; line-height:1.25' }, [ text(value) ]),
-		note ? E('div', { 'style': 'font-size:.82rem; opacity:.65; margin-top:5px' }, [ text(note) ]) : ''
+	var percent = level(label, value);
+	var color = percent < 25 ? '#da6454' : percent < 50 ? '#db9426' : '#139d88';
+	return E('div', { 'class':'vt-metric' }, [
+		E('div', { 'class':'vt-caption' }, [ label ]),
+		E('strong', {}, [ text(value) ]),
+		note ? E('div', { 'class':'vt-hint' }, [ text(note) ]) : '',
+		percent == null ? '' : E('div', { 'class':'vt-scale', 'aria-hidden':'true' }, [
+			E('div', { style:'background:' + color + ';width:' + percent + '%' })
+		])
 	]);
 }
 
 function grid(children) {
-	return E('div', {
-		'style': 'display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; margin:12px 0 20px'
-	}, children);
+	return E('div', { 'class': 'vt-metrics' }, children);
+}
+
+function networkHeader(s, net, ca, umts, session) {
+	var sig = record(s.qmi_signal), loc = record(s.location);
+	var strength = umts ? level('RSCP', loc.RSCP != null ? loc.RSCP : sig.rscp_dbm) :
+		level('RSRP', measurement(sig.rsrp_dbm, 'dBm', rsrp(s.cesq)));
+	var registered = net['Registration state'] === 'registered';
+	var color = strength == null ? '#859199' : strength < 25 ? '#dd6557' : strength < 50 ? '#dc972e' : '#119d88';
+	var technology = umts ? '3G · UMTS' : net.rat === 'lte' ? '4G · LTE' : '';
+	var band = registered && ca && ca.radio.band ? bandName(ca.radio.band) : '';
+	var model = s.model || (s.type === 't99w175' ? 'T99W175' : _('Модем'));
+	var plmn = net.MCC && net.MNC ? networkLabel(net.MCC + net.MNC) : '';
+	var provider = registered && plmn ? plmn : operatorName(s.operator);
+	var address = session.up ? sessionAddresses(session).join(' · ') : '';
+	return E('div', { 'class':'vt-overview' }, [
+		E('div', { 'class':'vt-bars', 'aria-hidden':'true' }, [0,1,2,3,4].map(function(i) {
+			return E('span', {style:'height:' + (8 + 7*i) + 'px;background:' +
+				(strength != null && strength > i*20 ? color : '#85919945') });
+		})),
+		E('div', { 'class':'vt-provider' }, [
+			E('div', { 'class':'vt-caption' }, [model]),
+			E('strong', {}, [provider]),
+			address ? E('div', { 'class':'vt-hint' }, [address]) : ''
+		]),
+		E('div', { 'class':'vt-carriers' }, [
+			technology ? E('strong', {}, [[technology,band].filter(Boolean).join(' · ')]) : '',
+			ca && registered ? E('div', {}, [ _('Агрегация') + ' · ' + ca.summary ]) : '',
+			ca && ca.states !== '-' ? E('div', { 'class':'vt-hint' }, [ca.states]) : '',
+			ca && ca.at !== '-' && ca.states === '-' ? E('div', { 'class':'vt-hint' }, ['AT · ' + ca.at]) : ''
+		])
+	]);
+}
+
+function dashboardStyles() {
+	return E('style', {}, [
+		'.vtmodem-status{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}' +
+		'.vtmodem-status .cbi-section{scroll-margin:5rem;min-width:0}' +
+		'.vtmodem-status .vt-overview{display:flex;align-items:center;gap:1rem;padding:1.15rem;border-radius:.65rem;' +
+			'background:linear-gradient(110deg,#1099871c,#3988c40e);border:1px solid #148c803d;margin-bottom:.75rem}' +
+		'.vt-bars{display:flex;gap:4px;align-items:end;flex:none}.vt-bars span{display:block;width:6px;border-radius:2px}' +
+		'.vt-provider strong{display:block;font-size:1.45rem;line-height:1.4}.vt-carriers{margin-left:auto;text-align:right;line-height:1.6}' +
+		'.vt-carriers strong{font-size:1.15rem}.vt-caption{font-size:.87rem;opacity:.8}.vt-hint{font-size:.84rem;opacity:.75}' +
+		'.vt-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:.6rem;margin:.5rem 0 1rem}' +
+		'.vt-metric{border:1px solid #8192a342;border-radius:.55rem;padding:.8rem;min-width:0}' +
+		'.vt-metric strong{display:block;margin:.35rem 0;font-size:1.1rem;line-height:1.25}' +
+		'.vt-scale{height:6px;margin-top:.7rem;background:#899aaa36;overflow:hidden;border-radius:6px}.vt-scale div{height:100%;border-radius:6px}' +
+		'.vtmodem-status .vt-tools{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;margin:.6rem 0}' +
+		'.vtmodem-status .vt-tools a{font-weight:600}.vtmodem-status .vt-tools span{font-size:.85rem}' +
+		'.vtmodem-status .vt-data td{padding:.6rem;vertical-align:middle}.vtmodem-status .vt-data tr:nth-child(even){background:#8696a410}' +
+		'.vtmodem-status .vt-data{display:table;width:100%;table-layout:fixed}.vtmodem-status .vt-data tr{display:table-row}' +
+		'.vtmodem-status .vt-data td{display:table-cell;white-space:normal;overflow-wrap:anywhere}' +
+		'@media(max-width:600px){.vtmodem-status .vt-overview{flex-wrap:wrap;padding:.8rem}.vt-carriers{width:100%;text-align:left}' +
+		'.vt-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.vt-metric{padding:.55rem}.vt-metric strong{font-size:.96rem}.vt-metric:last-child:nth-child(odd){grid-column:1/-1}' +
+		'.vtmodem-status .vt-data td{padding:.45rem .25rem;font-size:.88rem}.vtmodem-status .vt-tools label{flex:1 1 auto}}'
+	]);
 }
 
 function networkLabel(plmn) {
@@ -344,6 +441,7 @@ function renderStatus(s, refresh) {
 	var qmiRadio = isQmi && s.qmi_radio || {};
 	var t99Temperature = isT99 && s.t99_temperature || {};
 	var t99Radio = isT99 && s.t99_radio || {};
+	var ca = isT99 && !umts ? carrierReadings(s) : null;
 	var signalCards = [
 		card(_('RSSI'), measurement(qmiSignal.rssi_dbm, 'dBm', rssi(s.csq))),
 		card(_('RSRP'), measurement(qmiSignal.rsrp_dbm, 'dBm', rsrp(s.cesq))),
@@ -373,10 +471,12 @@ function renderStatus(s, refresh) {
 			row('UARFCN', measurement(loc.channel)), row('PSC', measurement(loc.code)),
 			row('LAC', measurement(loc.area)), row(_('Идентификатор соты'), measurement(loc.id)));
 		else radioRows.push(
-			row(_('Диапазон LTE'), bandName(qmiRadio.band)),
-			row(_('EARFCN'), measurement(qmiRadio.earfcn)),
-			row(_('Ширина канала'), measurement(qmiRadio.bandwidth_mhz, 'MHz')),
-			row(_('Агрегация LTE'), carrierCombination(s.t99_ca)),
+			row(_('Диапазон LTE'), bandName(ca.radio.band)),
+			row(_('EARFCN'), measurement(ca.radio.earfcn)),
+			row(_('Ширина канала'), measurement(ca.radio.bandwidth_mhz, 'MHz')),
+			row(_('Агрегация LTE'), ca.summary),
+			row(_('Дополнительные несущие · QMI'), ca.states),
+			row(_('Список несущих · AT^CA_INFO?'), ca.at),
 			row(_('Идентификатор соты'), measurement(t99Radio.cell_id != null ? t99Radio.cell_id : loc.id)),
 			row(_('TAC'), measurement(t99Radio.tac)),
 			row(_('Мощность передачи'), measurement(t99Radio.tx_power_dbm, 'dBm')),
@@ -408,12 +508,11 @@ function renderStatus(s, refresh) {
 			n.rat === 'umts' ? 'UARFCN ' + n.channel + ' · PSC ' + n.code + ' · RSCP ' + measurement(n.RSCP, 'dBm') + ' · Ec/Io ' + measurement(n.ECIO, 'dB')
 			: 'EARFCN ' + n.channel + ' · PCI ' + n.code + ' · RSRP ' + measurement(n.RSRP, 'dBm') + ' · RSRQ ' + measurement(n.RSRQ, 'dB')));
 	});
-	var radio = E('table', { 'class': 'table' }, radioRows);
+	var radio = E('table', { 'class': 'table vt-data' }, radioRows);
 
-	var modem = E('table', { 'class': 'table' }, [
+	var modem = E('table', { 'class': 'table vt-data' }, [
 		row(_('Номер сборки'), record(s.build).build_run),
 		row(_('Версия VT Modem'), record(s.build).vtmodem_version),
-		row(_('Версия 5G Modem в образе'), record(record(s.build).modem_feed).version),
 		row(_('Исходники сборки'), record(s.build).source_commit, true),
 		row(_('Производитель'), s.manufacturer),
 		row(_('Модель'), s.model),
@@ -434,7 +533,7 @@ function renderStatus(s, refresh) {
 	return E([], [
 		E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, [ _('Обзор') ]),
-			summary
+			networkHeader(s, net, ca, umts, qmiSession), summary
 		]),
 		E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, [ _('Сигнал') ]),
@@ -446,7 +545,7 @@ function renderStatus(s, refresh) {
 			isT99 && !umts ? carrierTable(t99Radio.cells) : ''
 		]),
 		isT99 && s.generation ? diagnosticPanel(s, refresh) : "",
-		E('div', { 'class': 'cbi-section' }, [
+		E('div', { 'id':'vt-device', 'class': 'cbi-section' }, [
 			E('h3', {}, [ _('Сведения о модеме') ]),
 			modem
 		])
@@ -980,15 +1079,20 @@ return view.extend({
 			E('option', { 'value': '60000' }, [ _('Каждые 60 секунд') ])
 		]);
 		var root = E('div', { 'class': 'vtmodem-status' }, [
-			E('h2', {}, [ _('VT Modem — Статус') ]),
-			E('div', { 'class': 'cbi-map-descr' }, [
-				_('Модем, SIM-карта, радиосеть и подключение VT-STREET-M2.')
+			vtNav.header('status'),
+			dashboardStyles(),
+			E('div', { 'class': 'vt-tools' }, [
+				E('a', { href:'#vt-session' }, [ _('Соединение') ]),
+				E('a', { href:'#vt-traffic' }, [ _('Трафик') ]),
+				E('a', { href:'#vt-align' }, [ _('Антенна') ]),
+				E('a', { href:'#vt-device' }, [ _('Модем') ])
 			]),
-			E('div', { 'style': 'display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:16px 0' }, [
+			E('div', { 'class':'vt-tools' }, [
 				E('label', {}, [ _('Автообновление'), ' ', autoSelect ]), refreshButton, updated
-			]), message, telemetryNotice, connectionPanel.node, content,
-			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, [ _('Трафик модема') ]), trafficNotice, trafficContent ]),
-			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, [ _('Наведение антенны') ]), alignButton, alignmentContent,
+			]), message, telemetryNotice, content,
+			E('div', { id:'vt-session', style:'scroll-margin:5rem' }, [connectionPanel.node]),
+			E('div', { 'id':'vt-traffic', 'class': 'cbi-section' }, [ E('h3', {}, [ _('Трафик модема') ]), trafficNotice, trafficContent ]),
+			E('div', { 'id':'vt-align', 'class': 'cbi-section' }, [ E('h3', {}, [ _('Наведение антенны') ]), alignButton, alignmentContent,
 				E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:10px;align-items:center' }, [ snapshotName, saveSample ]),
 				alignmentNotice, snapshotContent,
 				E('p', { 'style': 'opacity:.75' }, [ _('Замер — медиана до 6 последних измерений одной соты. При смене соты или паузе линия графика прерывается. Сохранённые замеры остаются в этом браузере.') ])

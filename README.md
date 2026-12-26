@@ -35,25 +35,20 @@ ModemExpert. The current integration candidate includes:
   asynchronous SMS jobs, shared cached telemetry, persistent traffic totals in
   decimal GB, current rates and antenna-alignment graphs/comparisons.
 
-The test router runs build49 plus the verified web updates. T99 Status readings
-and automatic refresh, long Cyrillic SMS receive/send/delete, and Radio settings
-read/no-op apply have been confirmed on the router. Actual radio setting changes
-remain hardware-unverified in this candidate; L860 has rendering fixtures but
-was not retested during this T99 web integration.
+## VT Modem release 26
 
-The next full firmware build has not been launched. The CI configuration retains
-OpenWrt commit `6c40bc0bb0e78c67a1f7d8e6d4b048e78951b932` and adds web/backend
-fixtures using the host ucode runtime from that pinned source. The final
-sysupgrade root is checked for the expected VT Modem source files and executable
-helpers, in addition to the kernel limit and NAND upgrade routing checks.
+[Руководство по переходу со сборки №66](docs/vtmodem-r26.md) covers archive
+preservation **before** upgrading, the new LuCI pages, CA indicators, Telegram
+consent and retention, eSIM detection and CPU measurements.
 
-See [the integration record](docs/web-integration-20260913.md) for verified scope,
-build gates and the remaining image review. The audit follow-up now pins all
-five feed revisions, preserves configured/saved LAN MACs and strengthens the
-actual-image checks. See [build validation](docs/build-validation.md) and
-[retired historical hotfixes](docs/historical-hotfixes.md). These source changes
-have not yet been built into a new firmware or tested on the router.
+The VT Modem menu now replaces the second modem UI. The release keeps
+t99w175qmi and the full libqmi/LPAC stack. The T99 collector distinguishes
+QMI-reported SCell activation from the AT carrier list. Only an explicit
+opt-in starts the independent Telegram service. Earlier hardware reports
+refer to older images. A passing build alone cannot verify radio performance
+or message delivery on a physical T99W175.
 
-See [the release 19 implementation record](docs/firmware-r19-20260913.md) for the
-audit-to-fix mapping, host tests, traffic persistence limits and next build/device
-checks. The current runtime and release 19 source candidate are distinct versions.
+See [build validation](docs/build-validation.md) for the image checks,
+[the integration record](docs/web-integration-20260913.md) for historical
+device results and [retired historical hotfixes](docs/historical-hotfixes.md)
+for compatibility limits.
