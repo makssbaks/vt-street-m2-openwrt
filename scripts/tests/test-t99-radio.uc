@@ -19,6 +19,12 @@ assert(length(carriers) === 1 && carriers[0].bandwidth_mhz === 1.4, 'LTE CA only
 
 let debug = readfile('scripts/tests/fixtures/t99-debug.txt');
 let radio = parse_cells(debug);
+assert(radio.MCC === '250' && radio.MNC === '99', 'AT serving PLMN is separate from IMSI');
+let visited = parse_cells(replace(debug, 'mnc:99', 'mnc:01') +
+	'mcc:250,mnc:20\nlte_cell_id:123\nlte_tac:876\nRAT:NR5G\nmcc:250,mnc:02\n');
+assert(visited.MNC === '01' && visited.cell_id == 118667785 && visited.tac == 1446,
+	'Secondary cell and NR records do not change LTE primary identity');
+assert(parse_cells('RAT:LTE\nlte_cell_id:4294967295\n').cell_id == null, 'Do not expose invalid ECI');
 assert(radio.cell_id === 118667785 && radio.tac === 1446 && radio.tx_power_dbm === 12.0, 'Actual LTE metadata');
 assert(length(radio.antenna_rsrp_dbm) === 4 && radio.antenna_rsrp_dbm[0] === -106.6 && radio.antenna_rsrp_dbm[1] === -110.8 && radio.antenna_rsrp_dbm[2] === null && radio.antenna_rsrp_dbm[3] === null, 'Antenna NA is unknown, with original antenna order');
 assert(length(radio.cells) === 2, 'Actual two LTE cell records');

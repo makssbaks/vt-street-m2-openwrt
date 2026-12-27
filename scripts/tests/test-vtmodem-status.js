@@ -327,3 +327,75 @@ for (const change of [
 	{ telemetry: null }
 ]) assert.doesNotMatch(lte(change)['Агрегация LTE'], /B3 \+ B20/);
 assert.equal(lte({ telemetry: { sources: { t99_ca: { age_seconds: 41 } } } })['Список несущих · AT^CA_INFO?'], '-');
+
+// Use a Beeline SIM on a visited T2 PLMN. The map receives only the serving identity.
+const sample = { age_seconds: 3, updated_at: 1700000000, stale: false };
+const registered = {
+	...tele2, present: true, type: 't99w175', imsi: '250990000000000',
+	telemetry: { stale: false, sources: { serving: sample, location: sample, t99_radio: sample } },
+	location: { ...tele2.location, id: 118667785, area: 1446, MCC: '250', MNC: '20',
+		neighbors: [{ id: 300, code: 215, channel: 1275, MCC: '250', MNC: '99' }] },
+	t99_radio: { cell_id: 118667785, tac: 1446, MCC: '250', MNC: '20', cells: [
+		{ role:'secondary', band:20, earfcn:6350, pci:230 },
+		{ role:'primary', band:3, earfcn:1275, pci:213 }
+	] }
+};
+function findNode(node, tag) {
+	if (!node || !node.children) return;
+	if (node.tag === tag) return node;
+	for (const c of node.children) { const result = findNode(c, tag); if (result) return result; }
+}
+const url4g = 'https://4cells.ru/?plmn=250020&tech=3&num=463546';
+const url3g = 'https://4cells.ru/?plmn=250020&tech=2&num=31976&lac=3280';
+const three = { ...registered, ...umtsFixture, serving: { ...registered.serving, rat: 'umts' } };
+let cachedStatus = registered, modal, calls = 0;
+const stationPage = new Function('rpc', 'ui', '_', 'E', pureSource)(
+	{ declare: ({method}) => async () => { assert.equal(method, 'status'); calls++; return cachedStatus; } },
+	{ showModal: (title, items) => { modal = element('dialog', {}, items); } }, x => x, element
+);
+async function testStation() {
+	const button = findNode(stationPage.render(registered), 'button');
+	assert.equal(text(button), 'Базовая станция · eNB 463546');
+	assert.equal(calls, 0);
+	assert.ok(!findNode(stationPage.render(registered), 'a'));
+	assert.ok(!findNode(stationPage.render({ ...registered, serving: umtsFixture.serving }), 'button'));
+	async function open(overrides) {
+		cachedStatus = { ...registered, ...overrides };
+		modal = null;
+		await button.attrs.click({ currentTarget: button });
+		assert.ok(modal);
+		assert.equal(button.disabled, false);
+		return findNode(modal, 'a')?.attrs;
+	}
+	const map = await open({});
+	assert.equal(map.href, url4g);
+	assert.equal(map.target, '_blank');
+	assert.equal(map.rel, 'noopener noreferrer');
+	for (const field of ['T2 · 25020', 'B3', '463546', 'Локальный ID соты9', 'PCI213', 'EARFCN1275', 'TAC1446', '118667785'])
+		assert.ok(text(modal).includes(field), field);
+	assert.doesNotMatch(text(modal), /25099|6350|B20/);
+	assert.equal((await open({location: null})).href, url4g);
+	assert.equal((await open({t99_radio: null})).href, url4g);
+	assert.equal((await open(three)).href, url3g);
+	assert.equal((await open({ ...three, location: { ...three.location, short_id:31976, id:null } })).href, url3g);
+	assert.equal((await open({ ...three, serving: { ...three.serving, MNC:'01' } })).href, url3g.replace('250020', '250001'));
+	for (const change of [
+		{ present:false }, { type:'unknown' }, { serving:umtsFixture.serving }, { serving:null },
+		{ serving: { ...registered.serving, MNC:'20&num=5' } },
+		{ serving: { ...registered.serving, MNC:'99' } },
+		{ location: { ...registered.location, id:118667786 } },
+		{ location: { ...registered.location, code:215 } },
+		{ location: { ...registered.location, rat:'umts' } },
+		{ location: { ...registered.location, area:2567 } },
+		{ location: { ...registered.location, id:0x10000000 }, t99_radio:null },
+		{ location: { ...registered.location, id:null }, t99_radio:null },
+		{ telemetry: { ...registered.telemetry, stale:true } },
+		{ telemetry: { stale:false, sources:{ serving:sample, location:{...sample, stale:true} } } },
+		{ telemetry: { stale:false, sources:{ serving:{...sample, age_seconds:21}, location:sample } } },
+		{ telemetry: { stale:false, sources:{ serving:sample, t99_radio:{...sample, error:'timeout'} } } },
+		{ ...three, location: { ...three.location, area:null } },
+		{ ...three, location: { ...three.location, short_id:123 } }
+	]) assert.equal(await open(change), undefined);
+	console.log('VT Modem serving cell fixtures passed: LTE, UMTS, roaming, handover, stale samples, map privacy.');
+}
+testStation().catch(e => { console.error(e); process.exitCode = 1; });

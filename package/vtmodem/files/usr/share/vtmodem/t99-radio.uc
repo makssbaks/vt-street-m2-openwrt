@@ -35,13 +35,14 @@ function parse_cells(out) {
 		cells: [], cell_id: null, tac: null, tx_power_dbm: null,
 		antenna_rsrp_dbm: null
 	};
-	let lte = false;
+	let lte = false, secondary = false;
 	let cell = null;
 	for (let line in split(out ?? '', '\n')) {
 		line = trim(line);
 		let m = match(line, /^RAT:[ \t]*(.*)$/);
 		if (m) {
 			lte = trim(m[1]) == 'LTE';
+			secondary = false;
 			cell = null;
 			continue;
 		}
@@ -54,6 +55,7 @@ function parse_cells(out) {
 		}
 		m = match(line, /^(pcell|scell[0-9]*):/);
 		if (m) {
+			secondary = m[1] != 'pcell';
 			cell = null;
 			let b = match(line, /(^|[ \t])lte_band:([0-9]+)([ \t]|$)/);
 			if (!lte || !b)
@@ -71,11 +73,16 @@ function parse_cells(out) {
 		}
 		if (!lte)
 			continue;
-		m = match(line, /^lte_cell_id:([0-9]+)$/);
-		if (m)
+		m = match(line, /^mcc:[ \t]*([0-9]{3})[ \t]*,[ \t]*mnc:[ \t]*([0-9]{1,3})$/);
+		if (!secondary && m && m[1] != '000') {
+			result.MCC = m[1];
+			result.MNC = length(m[2]) == 1 ? '0' + m[2] : m[2];
+		}
+		m = match(line, /^lte_cell_id:([0-9]{1,9})$/);
+		if (!secondary && m && +m[1] > 0 && +m[1] <= 268435455)
 			result.cell_id = +m[1];
 		m = match(line, /^lte_tac:([0-9]+)$/);
-		if (m)
+		if (!secondary && m && +m[1] <= 65535)
 			result.tac = +m[1];
 		m = match(line, /^lte_tx_pwr:(-?[0-9]+(\.[0-9]+)?)dBm$/);
 		if (m)

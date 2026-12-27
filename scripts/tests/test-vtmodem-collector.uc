@@ -64,6 +64,7 @@ function sample_for(name, output) {
 }
 let site3 = sample_for('location', `UMTS Info
  Cell ID: '31976'
+ PLMN: '25001'
  Location Area Code: '3280'
  UTRA Absolute RF Channel Number: '10587'
  Primary Scrambling Code: '233'
@@ -82,12 +83,47 @@ UMTS Info Neighboring LTE
  RSRP: '-129.000000' dBm
  RSRQ: '-15.000000' dB`);
 assert(site3.id == 621800 && site3.channel == 10587 && site3.area == 3280 && site3.code == 233, 'Full UMTS ID and serving channel');
+assert(site3.short_id == 31976 && site3.MCC === '250' && site3.MNC === '01',
+	'UMTS short ID is not a full ID; PLMN preserves leading zeroes');
 assert(site3.RSCP == -113 && site3.ECIO == -12 && site3.neighbors[0].RSCP == -121, 'Separate neighbors');
 assert(site3.neighbors[1].channel == 1591 && site3.neighbors[1].RSRP == -129, 'LTE neighbor');
+let site4 = sample_for('location', `Intrafrequency LTE Info
+ PLMN: '25020'
+ Tracking Area Code: '1446'
+ Global Cell ID: '118667785'
+ EUTRA Absolute RF Channel Number: '1275' (E-UTRA band 3: 1800+)
+ Serving Cell ID: '213'
+ Cell [0]:
+ Physical Cell ID: '213'
+ RSRP: '-106.7' dBm
+ Cell [1]:
+ Physical Cell ID: '215'
+ RSRP: '-111.6' dBm
+Interfrequency LTE Info
+ Frequency [0]:
+ EUTRA Absolute RF Channel Number: '6350'
+ Cell [0]:
+ PLMN: '25099'
+ Global Cell ID: '999'
+ Tracking Area Code: '100'
+ Physical Cell ID: '213'
+ RSRP: '-110' dBm
+UMTS Cell ID: '621800'`);
+assert(site4.id == 118667785 && site4.MCC === '250' && site4.MNC === '20' &&
+	site4.code == 213 && site4.channel == 1275 && site4.area == 1446 && site4.RSRP == -106.7,
+	'Neighbors and UMTS metadata cannot replace serving LTE cell identity');
+assert(length(site4.neighbors) == 2 && site4.neighbors[1].channel == 6350, 'Matching PCI on a different channel is a neighbor');
+let short_umts = sample_for('location', "UMTS Info\n Cell ID: '31976'\n UTRA Absolute RF Channel Number: '10587'");
+assert(short_umts.short_id == 31976 && short_umts.id == null, 'A partial cell identity never becomes a complete UMTS identifier');
 let w = sample_for('qmi_signal', "WCDMA:\n RSSI: '-101 dBm'\n RSCP: '-114 dBm'");
 assert(w.rssi_dbm == -101 && w.rscp_dbm == -114, 'WCDMA signal');
 let detected = sample_for('serving', "Registration state: 'not-registered-searching'\n [0]: 'umts'\n MCC: '250'\n MNC: '20'\n Status: 'limited'");
 assert(detected.rat == 'umts' && detected.MNC == '20' && detected.Status == 'limited', 'Limited service');
+let roamer = "Registration state: 'registered'\n [0]: 'lte'\nCurrent PLMN:\n MCC: '250'\n MNC: '1'\n";
+let pcs = "Full operator code info:\n MCC: '250'\n MNC: '1'\n MNC with PCS digit: 'yes'";
+assert(sample_for('serving', roamer + pcs).MNC === '001' &&
+	sample_for('serving', roamer + replace(pcs, "'1'", "'99'")).MNC === '01',
+	'PCS padding only applies to the matching registered PLMN');
 let scan = parse_scan("Network [0]:\n MCC: '250'\n MNC: '20'\nNetwork [0]:\n RAT: 'umts'");
 assert(length(scan) == 1 && scan[0].MCC == '250' && scan[0].RAT == 'umts', 'Join scan blocks');
 

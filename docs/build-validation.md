@@ -63,7 +63,7 @@ not affected by the accounting daemon's stop/save/restart operation.
 
 ## Actual image checks
 
-### VT Modem ownership (release 26)
+### VT Modem ownership (release 27)
 
 VT Modem uses the existing `network.modem.proto=t99w175qmi` interface.
 The image excludes 5G Modem, its alternate packages, and ModemManager.

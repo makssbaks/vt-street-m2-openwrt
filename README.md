@@ -35,10 +35,10 @@ ModemExpert. The current integration candidate includes:
   asynchronous SMS jobs, shared cached telemetry, persistent traffic totals in
   decimal GB, current rates and antenna-alignment graphs/comparisons.
 
-## VT Modem release 26
+## VT Modem release 27
 
-[Руководство по переходу со сборки №66](docs/vtmodem-r26.md) covers archive
-preservation **before** upgrading, the new LuCI pages, CA indicators, Telegram
+[Руководство по переходу со сборки №66](docs/vtmodem-r27.md) covers archive
+preservation **before** upgrading, serving cell lookup, CA indicators, Telegram
 consent and retention, eSIM detection and CPU measurements.
 
 The VT Modem menu now replaces the second modem UI. The release keeps

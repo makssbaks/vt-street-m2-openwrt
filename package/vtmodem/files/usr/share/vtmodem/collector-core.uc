@@ -56,46 +56,77 @@ function parse_scan(out) {
 }
 
 function parse_serving(out) {
-	let net = {};
+	let net = {}, full = {}, op = net;
 	for (let raw in split(out, '\n')) {
-		let m = match(trim(raw), /^(Registration state|PS|MCC|MNC|Forbidden|Status|Roaming status|\[0\]): *'([0-9a-z-]+)'$/);
+		let line = trim(raw);
+		if (line == 'Current PLMN:') op = net;
+		else if (line == 'Full operator code info:') op = full;
+		else if (match(line, /PLMN.*:$/)) op = {};
+		let m = match(line, /^(Registration state|PS|MCC|MNC|MNC with PCS digit|Forbidden|Status|Roaming status|\[0\]): *'([0-9a-z-]+)'$/);
 		if (!m) continue;
 		if (m[1] == '[0]') {
-			if (index(['lte','umts','none'], m[2]) >= 0) net.rat = m[2];
+			if (!net.rat && index(['lte','umts','none'], m[2]) >= 0) net.rat = m[2];
 		}
+		else if (m[1] == 'MCC' || m[1] == 'MNC') {
+			if (match(m[2], /^[0-9]{1,3}$/)) op[m[1]] = m[2];
+		}
+		else if (m[1] == 'MNC with PCS digit') full.pcs = m[2] == 'yes';
 		else net[m[1]] = m[2];
+	}
+	// qmicli prints integers. Restore omitted zeroes using PCS only for
+	// the same visited PLMN, never mix the home and serving networks.
+	if (net.MCC && net.MNC) {
+		let pcs = full.pcs && full.MCC === net.MCC && full.MNC === net.MNC;
+		net.MCC = substr('000' + net.MCC, -3);
+		if (pcs || length(net.MNC) < 2)
+			net.MNC = substr('00' + net.MNC, pcs ? -3 : -2);
 	}
 	return net['Registration state'] ? net : null;
 }
 
 function parse_location(out) {
-	let site = { neighbors: [] }, current = site, rat = '', channel = null;
+	let site = {}, current = null, rat = '', channel = null, header = false;
 	for (let raw in split(out, '\n')) {
 		let line = trim(raw);
 		if (line == 'UMTS Info' || line == 'Intrafrequency LTE Info') {
-			rat = site.rat = line == 'UMTS Info' ? 'umts' : 'lte';
+			rat = line == 'UMTS Info' ? 'umts' : 'lte';
+			site = { rat, neighbors: [] };
+			header = true;
+			channel = null;
 			current = site;
 			continue;
 		}
+		// This is a separate, top-level TLV after the neighbor list.
+		let id = match(raw, /^UMTS Cell ID: *'([0-9]{1,9})'/);
+		if (id && site.rat == 'umts' && +id[1] > 0 && +id[1] <= 268435455)
+			site.id = +id[1];
 		if (match(line, /^(UMTS Info Neighboring|LTE Info Neighboring|Interfrequency LTE)/)) {
 			rat = index(line, 'LTE Info Neighboring WCDMA') == 0 ? 'umts' :
 				(index(line, 'GSM') >= 0 ? '' : 'lte');
-			channel = null; current = null;
+			channel = null; current = null; header = false;
 			continue;
 		}
-		if (match(line, /^(Cell|Frequency) \[[0-9]+\]:/)) { current = null; continue; }
+		if (match(line, /^(Neighboring GERAN Cell|Cell|Frequency) \[[0-9]+\]:/)) {
+			current = null; header = false; continue;
+		}
+		if (!site.rat || !rat) continue;
+		let plmn = match(line, /^PLMN: *'([0-9]{3})([0-9]{2,3})'$/);
+		if (header && plmn && plmn[1] != '000') {
+			site.MCC = plmn[1]; site.MNC = plmn[2];
+		}
 		let m = match(line, /^([^:]+): *'(-?[0-9]+(\.[0-9]+)?)( dBm?)?'/);
-		if (!m || !rat) continue;
+		if (!m) continue;
 		let key = m[1], v = +m[2];
-		if (key == 'UMTS Cell ID' || key == 'Global Cell ID') site.id = v;
-		else if (key == 'Location Area Code' || key == 'Tracking Area Code') site.area = v;
-		else if (key == 'Serving Cell ID') site.code = v;
+		if (header && key == 'Global Cell ID' && rat == 'lte' && v > 0 && v <= 268435455 && int(v) == v) site.id = v;
+		else if (header && key == 'Cell ID' && rat == 'umts' && v >= 0 && v < 65535) site.short_id = v;
+		else if (header && (key == 'Location Area Code' || key == 'Tracking Area Code') && v >= 0 && v <= 65535) site.area = v;
+		else if (header && key == 'Serving Cell ID' && v >= 0 && v <= 503) site.code = v;
 		else if (key == 'UTRA Absolute RF Channel Number' || key == 'EUTRA Absolute RF Channel Number') {
 			channel = v;
-			if (current && current.neighbors) site.channel = v;
+			if (header) site.channel = v;
 		}
 		else if (key == 'Primary Scrambling Code' || key == 'Physical Cell ID') {
-			if (current && current.neighbors && site.rat == 'umts' && site.code == null) site.code = v;
+			if (header && site.rat == 'umts' && site.code == null) site.code = v;
 			else if (rat == site.rat && channel == site.channel && v == site.code) current = site;
 			else {
 				current = { rat, channel, code: v };

@@ -2,6 +2,7 @@
 'require view';
 'require vtmodem.navigation as vtNav';
 'require rpc';
+'require ui';
 'require vtmodem.connection as connection';
 
 var callStatus = rpc.declare({
@@ -303,6 +304,97 @@ function grid(children) {
 	return E('div', { 'class': 'vt-metrics' }, children);
 }
 
+// Match the serving PLMN, never the IMSI. In roaming these can differ.
+// A neighbor PCI or a secondary carrier is not a serving cell identity.
+function servingCell(s) {
+	if (!s || !s.present || s.type !== 't99w175' || record(s.telemetry).stale !== false) return null;
+	function fresh(key, limit) {
+		var src = sourceInfo(s, key);
+		return !src.stale && !src.error && Number.isFinite(src.age_seconds) &&
+			src.age_seconds >= 0 && src.age_seconds <= limit ? record(s[key]) : {};
+	}
+	var net = fresh('serving', 20), lte = net.rat === 'lte';
+	if (net['Registration state'] !== 'registered' || (!lte && net.rat !== 'umts')) return null;
+	var loc = fresh('location', 15), at = lte ? fresh('t99_radio', 15) : {};
+	var primary = (Array.isArray(at.cells) && at.cells.find(function(c) { return c && c.role === 'primary'; })) || {};
+	function different(a, b) { return a != null && b != null && a !== b; }
+	function valid(n, max) { return Number.isInteger(n) && n >= 0 && n <= max; }
+	function network(x) {
+		return /^\d{3}$/.test(x.MCC) && /^\d{1,3}$/.test(x.MNC) && Number(x.MCC) > 0
+			? String(x.MCC) + ('00' + x.MNC).slice(-3) : '';
+	}
+	var plmn = network(net);
+	if (!plmn || [loc, at].some(function(x) {
+		return (x.MCC != null || x.MNC != null) && network(x) !== plmn;
+	})) return null;
+	if (different(loc.rat, net.rat) || different(loc.id, at.cell_id) || different(loc.area, at.tac) ||
+		different(loc.code, primary.pci) || different(loc.channel, primary.earfcn)) return null;
+
+	var localId = !lte && loc.id == null ? loc.short_id : loc.id;
+	var qmi = localId != null && loc.rat === net.rat;
+	var id = qmi ? localId : at.cell_id, area = qmi ? loc.area : at.tac;
+	if (!valid(id, 0x0fffffff) || !id) return null;
+	// 4Cells uses the conventional 20-bit macro eNB split, or UMTS CID + LAC.
+	var number = lte ? Math.floor(id / 256) : id % 65536;
+	if (!lte && different(loc.short_id, number)) return null;
+	var canLocate = number > 0 && (lte || (valid(area, 65535) && area > 0 && area !== 65534 && number < 65535));
+	var source = sourceInfo(s, qmi ? 'location' : 't99_radio');
+	return {
+		lte: lte, id: id, shortOnly: !lte && loc.id == null, number: number, area: valid(area, 65535) ? area : null,
+		plmn: String(net.MCC) + String(net.MNC).padStart(2, '0'),
+		channel: qmi ? loc.channel : primary.earfcn, code: qmi ? loc.code : primary.pci,
+		band: lte && primary.earfcn != null ? primary.band : null,
+		source: qmi ? 'QMI' : 'AT', updated: source.updated_at,
+		url: canLocate ? 'https://4cells.ru/?plmn=' + plmn + '&tech=' + (lte ? '3' : '2') +
+			'&num=' + number + (lte ? '' : '&lac=' + area) : ''
+	};
+}
+
+function stationDetails(cell) {
+	if (!cell) return E('p', {}, [
+		_('Нет согласованных данных о текущей соте. Проверьте регистрацию в сети и повторите через несколько секунд.')
+	]);
+	var label = cell.lte ? '4G · LTE' : '3G · UMTS';
+	var stamp = Number.isFinite(cell.updated) ? new Date(cell.updated * 1000).toLocaleTimeString() : '';
+	var cards = [
+		card(cell.lte ? _('БС · eNodeB ID') : _('Сота · CID'), cell.number || '—'),
+		card(cell.lte ? _('Локальный ID соты') : 'LAC', cell.lte ? cell.id % 256 : cell.area),
+		card(cell.lte ? 'PCI' : 'PSC', measurement(cell.code)),
+		card(cell.lte ? 'EARFCN' : 'UARFCN', measurement(cell.channel))
+	];
+	if (cell.lte) cards.push(card('TAC', cell.area));
+	if (!cell.shortOnly) cards.push(card('Cell ID', cell.id, '0x' + cell.id.toString(16).toUpperCase()));
+	return E('div', { 'class':'vt-station' }, [
+		E('strong', {}, [[networkLabel(cell.plmn), label, cell.band ? bandName(cell.band) : ''].filter(Boolean).join(' · ')]),
+		E('div', { 'class':'vt-hint' }, [[_('Основная сота'), cell.source, stamp].filter(Boolean).join(' · ')]),
+		grid(cards),
+		cell.url ? E('p', { 'class':'vt-hint' }, [
+			_('При открытии карты 4Cells получит код сети и номер БС или соты. Станции может не быть на карте.')
+		]) : E('p', {}, [ _('Для поиска на карте недостаточно данных.') ])
+	]);
+}
+
+function stationButton(s) {
+	var preview = servingCell(s);
+	var hint = preview && preview.number ? ' · ' + (preview.lte ? 'eNB ' : 'CID ') + preview.number : '';
+	return E('button', { type:'button', 'class':'btn vt-station-button', 'aria-haspopup':'dialog', click:function(event) {
+		var button = event.currentTarget;
+		button.disabled = true;
+		// Read the router cache again, including when page auto-refresh is off.
+		return callStatus().then(requireStatus).then(servingCell).catch(function() { return null; }).then(function(cell) {
+			button.disabled = false;
+			ui.showModal(_('Базовая станция'), [
+				stationDetails(cell),
+				E('div', { 'class':'right', style:'display:flex;flex-wrap:wrap;justify-content:flex-end;gap:.6rem' }, [
+					E('button', { type:'button', 'class':'btn', click:function() { ui.hideModal(); } }, [ _('Закрыть') ]),
+					cell && cell.url ? E('a', { 'class':'btn cbi-button-action', href:cell.url, target:'_blank',
+						rel:'noopener noreferrer', referrerpolicy:'no-referrer' }, [ _('Открыть на 4Cells ↗') ]) : ''
+				])
+			]);
+		});
+	} }, [ _('Базовая станция') + hint ]);
+}
+
 function networkHeader(s, net, ca, umts, session) {
 	var sig = record(s.qmi_signal), loc = record(s.location);
 	var strength = umts ? level('RSCP', loc.RSCP != null ? loc.RSCP : sig.rscp_dbm) :
@@ -323,7 +415,8 @@ function networkHeader(s, net, ca, umts, session) {
 		E('div', { 'class':'vt-provider' }, [
 			E('div', { 'class':'vt-caption' }, [model]),
 			E('strong', {}, [provider]),
-			address ? E('div', { 'class':'vt-hint' }, [address]) : ''
+			address ? E('div', { 'class':'vt-hint' }, [address]) : '',
+			registered && s.type === 't99w175' && (net.rat === 'lte' || umts) ? stationButton(s) : ''
 		]),
 		E('div', { 'class':'vt-carriers' }, [
 			technology ? E('strong', {}, [[technology,band].filter(Boolean).join(' · ')]) : '',
@@ -338,6 +431,9 @@ function dashboardStyles() {
 	return E('style', {}, [
 		'.vtmodem-status{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}' +
 		'.vtmodem-status .cbi-section{scroll-margin:5rem;min-width:0}' +
+		'.vtmodem-status .vt-station-button{margin-top:.45rem;white-space:normal;max-width:100%;height:auto;font-weight:600}' +
+		'.vt-station{overflow-wrap:anywhere;line-height:1.55}.vt-station .vt-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}' +
+		'.vt-station .vt-metric:last-child:nth-child(odd){grid-column:1/-1}' +
 		'.vtmodem-status .vt-overview{display:flex;align-items:center;gap:1rem;padding:1.15rem;border-radius:.65rem;' +
 			'background:linear-gradient(110deg,#1099871c,#3988c40e);border:1px solid #148c803d;margin-bottom:.75rem}' +
 		'.vt-bars{display:flex;gap:4px;align-items:end;flex:none}.vt-bars span{display:block;width:6px;border-radius:2px}' +
