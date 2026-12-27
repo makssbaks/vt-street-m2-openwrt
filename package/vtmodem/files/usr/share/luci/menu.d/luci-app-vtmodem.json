@@ -16,8 +16,8 @@
     "title": "Сеть",
     "order": 10,
     "action": {
-      "type": "view",
-      "path": "vtmodem/status"
+      "type": "template",
+      "path": "vtmodem"
     },
     "depends": {
       "acl": [
@@ -29,8 +29,8 @@
     "title": "Радио",
     "order": 20,
     "action": {
-      "type": "view",
-      "path": "vtmodem/radio"
+      "type": "template",
+      "path": "vtmodem"
     },
     "depends": {
       "acl": [
@@ -42,8 +42,8 @@
     "title": "SMS",
     "order": 30,
     "action": {
-      "type": "view",
-      "path": "vtmodem/sms"
+      "type": "template",
+      "path": "vtmodem"
     },
     "depends": {
       "acl": [
@@ -55,8 +55,8 @@
     "title": "Telegram",
     "order": 40,
     "action": {
-      "type": "view",
-      "path": "vtmodem/telegram"
+      "type": "template",
+      "path": "vtmodem"
     },
     "depends": {
       "acl": [
@@ -68,8 +68,8 @@
     "title": "eSIM",
     "order": 50,
     "action": {
-      "type": "view",
-      "path": "vtmodem/esim"
+      "type": "template",
+      "path": "vtmodem"
     },
     "depends": {
       "acl": [
@@ -81,8 +81,8 @@
     "title": "Нагрузка",
     "order": 60,
     "action": {
-      "type": "view",
-      "path": "vtmodem/performance"
+      "type": "template",
+      "path": "vtmodem"
     },
     "depends": {
       "acl": [

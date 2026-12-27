@@ -1,6 +1,5 @@
 'use strict';
 'require view';
-'require vtmodem.navigation as vtNav';
 'require rpc';
 
 var readStatus = rpc.declare({
@@ -93,7 +92,6 @@ return view.extend({
 		}
 		show(data);
 		return E('div', {}, [
-			vtNav.header('esim'),
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, [ _('Слоты SIM и eSIM') ]),
 				E('p', {}, [ _('Проверка считывает состояние слотов T99W175. Активная SIM и подключение остаются без изменений.') ]),

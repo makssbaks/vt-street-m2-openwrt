@@ -53,6 +53,29 @@ archive_records('@7|abc|187|1/2/0|local\nT26/12/27,01:02:03\nFExample\n перв
 assert(length(archive) == 1 && archive[0].time == '2026-12-27T01:02:03' && archive[0].concat_ref === 0 &&
 	archive[0].text == 'первая\nвторая' && !archive[0].fingerprint && archive[0].sender == 'Example','Read-only archive migration');
 let worker = readfile('package/vtmodem/files/usr/share/vtmodem/telegram-worker.uc');
+// Exercise the actual transition from a partial to a full modem list without
+// accessing any serial port or making an HTTP request.
+let poller = loadstring(`
+let config = { sim: 'test' }, CACHE_DIR = '/test', seen = null, source = null, progress = {}, report = { sent: 0 };
+let listing, candidates, sent = [];
+function access() { return false; }
+function read_json() { return {}; }
+function detect_modem() { return { type:'t99w175', generation:'test', at_port:'unused' }; }
+function worker_command() { return { ok:true, output:sprintf('%J', { ok:true, sim:'test', storage:'MT', ...listing }) }; }
+function sha256(v) { return v; }
+function chunks(m) { return [m.text]; }
+function post(c, text) { push(sent, text); return 'sent'; }
+function sleep() {}
+` + substr(worker, index(worker, 'function poll()'), index(worker, 'while (account()') - index(worker, 'function poll()')) + `
+return { sent, run: (fn, data) => { candidates = fn; listing = data; return poll(); } };
+`, { raw_mode: true })();
+assert(poller.run(candidates, { messages:[] }) == 'ready', 'Initialize notifier baseline');
+assert(poller.run(candidates, { messages:[], truncated:true }) == 'overflow', 'Pause on hidden messages');
+assert(poller.run(candidates, { messages:[single] }) == 'ready' && !length(poller.sent),
+	'Old SMS made visible by clearing space are not forwarded');
+let fresh = { ...single, fingerprint:'AB04', text:'fresh' };
+assert(poller.run(candidates, { messages:[single, fresh] }) == 'ready' && length(poller.sent) == 1 &&
+	poller.sent[0] == 'fresh', 'Resume normal delivery after a complete baseline');
 let acl = json(readfile('package/vtmodem/files/usr/share/rpcd/acl.d/luci-app-vtmodem.json'))['luci-app-vtmodem'];
 for (let name in ['telegram_status','telegram_save','telegram_test','sms_outbox','sms_forget','sms_archive','esim_start'])
 	assert(index(acl.write.ubus.vtmodem,name)>=0 && index(acl.read.ubus.vtmodem,name)<0,'Privileged endpoints');

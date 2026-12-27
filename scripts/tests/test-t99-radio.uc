@@ -25,6 +25,13 @@ let visited = parse_cells(replace(debug, 'mnc:99', 'mnc:01') +
 assert(visited.MNC === '01' && visited.cell_id == 118667785 && visited.tac == 1446,
 	'Secondary cell and NR records do not change LTE primary identity');
 assert(parse_cells('RAT:LTE\nlte_cell_id:4294967295\n').cell_id == null, 'Do not expose invalid ECI');
+let padded = parse_cells('RAT: LTE\nmcc: 250, mnc: 20\nlte_cell_id: 118667785\nlte_tac: 1446\npcell: lte_band: 3 lte_band_width: 15.0 MHz\nchannel: 1275 pci: 213\n');
+assert(padded.cell_id === 118667785 && padded.tac === 1446 && padded.cells[0].pci === 213 &&
+	padded.cells[0].earfcn === 1275 && padded.cells[0].bandwidth_mhz === 15.0, 'Allow spaces around debug cell values');
+let invalid = parse_cells('RAT:LTE\npcell: lte_band:3\nchannel:999999 pci:65535\n');
+assert(invalid.cells[0].pci == null && invalid.cells[0].earfcn == null, 'Impossible AT values cannot conflict with valid serving data');
+let scell = parse_cells(debug + 'lte_tx_pwr:5.0dBm\nlte_ant_rsrp:rx_diversity:1 (-88.0dBm)\n');
+assert(scell.tx_power_dbm === 12.0 && scell.antenna_rsrp_dbm[0] === -106.6, 'Secondary measurements never overwrite primary antenna and transmit power');
 assert(radio.cell_id === 118667785 && radio.tac === 1446 && radio.tx_power_dbm === 12.0, 'Actual LTE metadata');
 assert(length(radio.antenna_rsrp_dbm) === 4 && radio.antenna_rsrp_dbm[0] === -106.6 && radio.antenna_rsrp_dbm[1] === -110.8 && radio.antenna_rsrp_dbm[2] === null && radio.antenna_rsrp_dbm[3] === null, 'Antenna NA is unknown, with original antenna order');
 assert(length(radio.cells) === 2, 'Actual two LTE cell records');

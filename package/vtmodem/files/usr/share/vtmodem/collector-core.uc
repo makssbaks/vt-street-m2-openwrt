@@ -56,18 +56,25 @@ function parse_scan(out) {
 }
 
 function parse_serving(out) {
-	let net = {}, full = {}, op = net;
+	let net = {}, full = {}, op = net, identities = {};
+	// qmicli uses identical [n] labels for radio interfaces and advertised
+	// data capabilities. Only the first list can identify the serving RAT.
+	let radios = true;
 	for (let raw in split(out, '\n')) {
 		let line = trim(raw);
+		if (match(line, /^Radio interfaces:/)) radios = true;
+		else if (match(line, /^(Roaming status|Data service capabilities|Current PLMN|Roaming indicators):/)) radios = false;
+		let iface = match(line, /^\[[0-9]+\]:[ \t]*'([a-z0-9-]+)'$/);
+		if (iface && radios && (!net.rat || net.rat == 'none') &&
+		    index(['lte','umts','none'], iface[1]) >= 0) net.rat = iface[1];
 		if (line == 'Current PLMN:') op = net;
 		else if (line == 'Full operator code info:') op = full;
-		else if (match(line, /PLMN.*:$/)) op = {};
-		let m = match(line, /^(Registration state|PS|MCC|MNC|MNC with PCS digit|Forbidden|Status|Roaming status|\[0\]): *'([0-9a-z-]+)'$/);
+		else if (line == 'CDMA system info:' || match(line, /PLMN.*:$/)) op = {};
+		let identity = match(line, /^(3GPP cell ID|3GPP location area code|LTE tracking area code):[ \t]*'([0-9]{1,10})'$/);
+		if (identity) identities[identity[1]] = +identity[2];
+		let m = match(line, /^(Registration state|PS|MCC|MNC|MNC with PCS digit|Forbidden|Status|Roaming status):[ \t]*'([0-9a-z-]+)'$/);
 		if (!m) continue;
-		if (m[1] == '[0]') {
-			if (!net.rat && index(['lte','umts','none'], m[2]) >= 0) net.rat = m[2];
-		}
-		else if (m[1] == 'MCC' || m[1] == 'MNC') {
+		if (m[1] == 'MCC' || m[1] == 'MNC') {
 			if (match(m[2], /^[0-9]{1,3}$/)) op[m[1]] = m[2];
 		}
 		else if (m[1] == 'MNC with PCS digit') full.pcs = m[2] == 'yes';
@@ -75,11 +82,24 @@ function parse_serving(out) {
 	}
 	// qmicli prints integers. Restore omitted zeroes using PCS only for
 	// the same visited PLMN, never mix the home and serving networks.
+	if (!net.MCC && !net.MNC && full.MCC && full.MNC) {
+		net.MCC = full.MCC;
+		net.MNC = full.MNC;
+	}
 	if (net.MCC && net.MNC) {
 		let pcs = full.pcs && full.MCC === net.MCC && full.MNC === net.MNC;
 		net.MCC = substr('000' + net.MCC, -3);
 		if (pcs || length(net.MNC) < 2)
 			net.MNC = substr('00' + net.MNC, pcs ? -3 : -2);
+	}
+	// A single NAS snapshot can also identify the cell when the separate
+	// location command and AT debug metadata are unavailable. Never reuse
+	// a previous registration or apply a 3G LAC to an LTE cell.
+	if (net['Registration state'] == 'registered' && (net.rat == 'lte' || net.rat == 'umts')) {
+		let id = identities['3GPP cell ID'];
+		let area = identities[net.rat == 'lte' ? 'LTE tracking area code' : '3GPP location area code'];
+		if (id != null && id > 0 && id <= 268435455) net.id = id;
+		if (area != null && area > 0 && area < 65535 && area != 65534) net.area = area;
 	}
 	return net['Registration state'] ? net : null;
 }

@@ -22,7 +22,16 @@
 #endif
 #define MAX_PDU_BYTES 512
 #define MAX_TEXT_BYTES 16384
+/* Incoming entries are single PDUs, not entire outgoing messages. Each
+ * contains at most 160 GSM septets or 70 UCS-2 units. Reserve four UTF-8
+ * bytes per character, including the worst case, and one terminator. */
+#define MAX_DELIVER_TEXT_BYTES (160 * 4 + 1)
+#ifndef MAX_MESSAGES
 #define MAX_MESSAGES 512
+#endif
+/* Leave room for the job metadata and ubus conversion below the 256 KiB
+ * worker reply limit, even when the modem returns many full-length PDUs. */
+#define LIST_PAYLOAD_BUDGET 196608
 #define MAX_OPERATION_MS 600000
 #ifndef LOCK_FILE
 #define LOCK_FILE "/tmp/vtmodem-at.lock"
@@ -34,7 +43,7 @@ struct sms_msg {
     int id;
     char sender[96];
     char time[40];
-    char text[MAX_TEXT_BYTES];
+    char text[MAX_DELIVER_TEXT_BYTES];
     int concat_ref;
     int concat_total;
     int concat_seq;
@@ -223,6 +232,14 @@ static void json_error(const char *msg)
     fputs("{\"ok\":false,\"error\":", stdout);
     json_string(msg ? msg : "error");
     fputs("}\n", stdout);
+}
+
+static size_t escaped_bytes(const char *s)
+{
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++)
+        n += *p < 0x20 ? 6 : (*p == '"' || *p == '\\' || *p == '/') ? 2 : 1;
+    return n;
 }
 
 static int hexval(char c)
@@ -672,7 +689,8 @@ static int list_sms(const char *dev, int notify)
 
     struct sms_msg *msgs = calloc(MAX_MESSAGES, sizeof(*msgs));
     if (!msgs) { free(buf); json_error("out of memory"); return 1; }
-    int count = 0, pending_id = -1;
+    int count = 0, pending_id = -1, truncated = 0;
+    size_t budget = LIST_PAYLOAD_BUDGET;
     char *save = NULL;
     for (char *line = strtok_r(buf, "\r\n", &save); line; line = strtok_r(NULL, "\r\n", &save)) {
         while (*line == ' ' || *line == '\t') line++;
@@ -684,14 +702,25 @@ static int list_sms(const char *dev, int notify)
         if (pending_id >= 0 && *line) {
             int allhex = 1;
             for (const char *q=line; *q; q++) if (!isxdigit((unsigned char)*q)) { allhex=0; break; }
-            if (allhex && count < MAX_MESSAGES) {
+            if (allhex) {
                 struct sms_msg candidate = { .id = pending_id };
-                if (decode_deliver_pdu(line, &candidate) == 0) msgs[count++] = candidate;
                 pending_id = -1;
+                if (decode_deliver_pdu(line, &candidate) != 0) continue;
+                /* 224 bytes cover fixed keys, quotes and numeric fields. */
+                size_t size = 224 + strlen(candidate.fingerprint) + strlen(candidate.time) +
+                              escaped_bytes(candidate.text) + escaped_bytes(candidate.sender);
+                if (count >= MAX_MESSAGES || size > budget) {
+                    truncated = 1;
+                    break;
+                }
+                budget -= size;
+                msgs[count++] = candidate;
             }
         }
     }
 
+    /* Never give the notifier a partial baseline to compare with later. */
+    if (notify && truncated) count = 0;
     if (notify) printf("{\"ok\":true,\"sim\":\"%s\",\"storage\":\"%s\",\"messages\":[", sim, storage ? "SM" : "MT");
     else fputs("{\"ok\":true,\"messages\":[", stdout);
     for (int i = 0; i < count; i++) {
@@ -703,7 +732,7 @@ static int list_sms(const char *dev, int notify)
         printf(",\"concat_ref\":%d,\"concat_total\":%d,\"concat_seq\":%d,\"dcs\":%d}",
                msgs[i].concat_ref, msgs[i].concat_total, msgs[i].concat_seq, msgs[i].dcs);
     }
-    fputs("]}\n", stdout);
+    fputs(truncated ? "],\"truncated\":true}\n" : "]}\n", stdout);
     free(msgs); free(buf);
     return 0;
 }

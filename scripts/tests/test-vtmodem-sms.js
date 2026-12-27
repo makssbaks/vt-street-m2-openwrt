@@ -111,7 +111,7 @@ for (const [body, encoding, segments, units] of [
 	assert.deepEqual(plain(estimate(body)), { encoding, segments, units });
 
 // Request outcomes are simulated; no router, SMS recipient or AT port is used.
-function harness(replies = {}, store = new Map()) {
+function harness(replies = {}, store = new Map(), writable = true) {
 	const calls = [], notifications = [], confirmations = [], timers = new Map();
 	let nextTimer = 0, nextId = 0, confirmValue = true;
 	function E(tag, attrs = {}, children = []) {
@@ -121,6 +121,7 @@ function harness(replies = {}, store = new Map()) {
 			addEventListener(name, fn) { this.events[name] = fn; } };
 	}
 	const context = {
+		L: { hasViewPermission: () => writable },
 		E, _: value => value,
 		confirm: message => { confirmations.push(message); return confirmValue; },
 		setTimeout: (fn, ms) => { const id = ++nextTimer; timers.set(id, { fn, ms }); return id; },
@@ -414,6 +415,30 @@ const pendingKey = 'vtmodem.sms.pending.v1';
 	const setField = (field, value) => { field.value = value; field.events.input(); };
 	const received = { id: 8, sender: '+777777', time: '2026-09-20T19:25:00',
 		text: '<b>Оплата</b>\nВторая строка', fingerprint: '00FF' };
+	// A LuCI reader can refresh, filter and copy, but may not request private
+	// history, resume a previous writer's job or mutate modem storage.
+	const readStore = new Map([[pendingKey, JSON.stringify({ id: id1, kind: 'send' })]]);
+	h = harness({ sms_list_start: () => done({ ok:true, messages:[received] }) }, readStore, false);
+	tree = h.page.render({});
+	await flush();
+	assert.match(content(tree), /только чтение.*Оплата/s);
+	assert.match(content(tree), /Показано 1 из 1/);
+	assert(button(tree, 'Копировать'));
+	for (const label of ['Исходящие','Архив','Написать SMS','Отправить SMS','Удалить','Удалить выбранные','Ответить','Переслать'])
+		assert(!button(tree, label), label);
+	assert(!nodes(tree).some(n => n.attrs.type === 'checkbox' || n.tag === 'textarea'));
+	setField(search(tree, 'отправителю'), 'другой');
+	assert.match(content(tree), /Показано 0 из 1/);
+	await button(tree, 'Обновить список').attrs.click();
+	assert.deepEqual(h.calls.map(c => c.method), ['sms_list_start', 'sms_list_start']);
+	assert(readStore.has(pendingKey));
+	h = harness({ sms_list_start: () => done(empty) });
+	tree = h.page.render({ ...inbox, truncated: true });
+	assert.match(content(tree), /только часть SMS/);
+	setField(search(tree, 'отправителю'), 'другой');
+	assert.match(content(tree), /только часть SMS/);
+	await button(tree, 'Обновить список').attrs.click();
+	assert.doesNotMatch(content(tree), /только часть SMS/);
 	h = harness({ sms_delete_start: () => done({ ok: true, deleted: 2, total: 2 }) });
 	tree = h.page.render({ ok: true, messages: [received, ...inbox.messages] });
 	assert.match(content(shown(tree)), /20\.09\.2026 · 19:25/);

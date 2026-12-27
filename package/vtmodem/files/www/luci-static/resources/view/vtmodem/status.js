@@ -1,6 +1,5 @@
 'use strict';
 'require view';
-'require vtmodem.navigation as vtNav';
 'require rpc';
 'require ui';
 'require vtmodem.connection as connection';
@@ -308,14 +307,23 @@ function grid(children) {
 // A neighbor PCI or a secondary carrier is not a serving cell identity.
 function servingCell(s) {
 	if (!s || !s.present || s.type !== 't99w175' || record(s.telemetry).stale !== false) return null;
-	function fresh(key, limit) {
+	function recent(key, limit) {
 		var src = sourceInfo(s, key);
 		return !src.stale && !src.error && Number.isFinite(src.age_seconds) &&
-			src.age_seconds >= 0 && src.age_seconds <= limit ? record(s[key]) : {};
+			src.age_seconds >= 0 && src.age_seconds <= limit;
 	}
-	var net = fresh('serving', 20), lte = net.rat === 'lte';
-	if (net['Registration state'] !== 'registered' || (!lte && net.rat !== 'umts')) return null;
-	var loc = fresh('location', 15), at = lte ? fresh('t99_radio', 15) : {};
+	var net = recent('serving', 20) ? record(s.serving) : {};
+	var loc = recent('location', 15) ? record(s.location) : {};
+	var at = recent('t99_radio', 15) ? record(s.t99_radio) : {};
+	var state = net['Registration state'];
+	// A fresh negative NAS result wins. When NAS is unavailable, CEREG
+	// confirms LTE registration only, never a 3G cell or the home PLMN.
+	if (net.rat === 'none' || (state && state !== 'registered')) return null;
+	if (!state && !(recent('registration', 35) && /^[15]$/.test(csv(s.registration)[1]))) return null;
+	var rat = net.rat || loc.rat || (at.cell_id != null ? 'lte' : '');
+	var lte = rat === 'lte';
+	if (!lte && (rat !== 'umts' || !state)) return null;
+	if (!lte) at = {};
 	var primary = (Array.isArray(at.cells) && at.cells.find(function(c) { return c && c.role === 'primary'; })) || {};
 	function different(a, b) { return a != null && b != null && a !== b; }
 	function valid(n, max) { return Number.isInteger(n) && n >= 0 && n <= max; }
@@ -323,28 +331,32 @@ function servingCell(s) {
 		return /^\d{3}$/.test(x.MCC) && /^\d{1,3}$/.test(x.MNC) && Number(x.MCC) > 0
 			? String(x.MCC) + ('00' + x.MNC).slice(-3) : '';
 	}
-	var plmn = network(net);
-	if (!plmn || [loc, at].some(function(x) {
+	var operator = network(net) ? net : network(loc) ? loc : at;
+	var plmn = network(operator);
+	if (!plmn || [net, loc, at].some(function(x) {
 		return (x.MCC != null || x.MNC != null) && network(x) !== plmn;
 	})) return null;
-	if (different(loc.rat, net.rat) || different(loc.id, at.cell_id) || different(loc.area, at.tac) ||
+	if (different(loc.rat, rat) || different(loc.id, at.cell_id) || different(loc.area, at.tac) ||
+		different(net.id, loc.id) || different(net.id, at.cell_id) ||
+		different(net.area, loc.area) || different(net.area, at.tac) ||
 		different(loc.code, primary.pci) || different(loc.channel, primary.earfcn)) return null;
 
-	var localId = !lte && loc.id == null ? loc.short_id : loc.id;
-	var qmi = localId != null && loc.rat === net.rat;
-	var id = qmi ? localId : at.cell_id, area = qmi ? loc.area : at.tac;
+	var qmi = loc.rat === rat && (loc.id != null || (!lte && loc.short_id != null && net.id == null));
+	var id = qmi ? (loc.id != null ? loc.id : loc.short_id) : at.cell_id != null ? at.cell_id : net.id;
+	var area = loc.area != null ? loc.area : at.tac != null ? at.tac : net.area;
 	if (!valid(id, 0x0fffffff) || !id) return null;
 	// 4Cells uses the conventional 20-bit macro eNB split, or UMTS CID + LAC.
 	var number = lte ? Math.floor(id / 256) : id % 65536;
 	if (!lte && different(loc.short_id, number)) return null;
 	var canLocate = number > 0 && (lte || (valid(area, 65535) && area > 0 && area !== 65534 && number < 65535));
-	var source = sourceInfo(s, qmi ? 'location' : 't99_radio');
+	var key = qmi ? 'location' : at.cell_id != null ? 't99_radio' : 'serving';
+	var source = sourceInfo(s, key);
 	return {
-		lte: lte, id: id, shortOnly: !lte && loc.id == null, number: number, area: valid(area, 65535) ? area : null,
-		plmn: String(net.MCC) + String(net.MNC).padStart(2, '0'),
+		lte: lte, id: id, shortOnly: !lte && qmi && loc.id == null, number: number, area: valid(area, 65535) ? area : null,
+		plmn: String(operator.MCC) + String(operator.MNC).padStart(2, '0'),
 		channel: qmi ? loc.channel : primary.earfcn, code: qmi ? loc.code : primary.pci,
 		band: lte && primary.earfcn != null ? primary.band : null,
-		source: qmi ? 'QMI' : 'AT', updated: source.updated_at,
+		source: key === 't99_radio' ? 'AT' : 'QMI', updated: source.updated_at,
 		url: canLocate ? 'https://4cells.ru/?plmn=' + plmn + '&tech=' + (lte ? '3' : '2') +
 			'&num=' + number + (lte ? '' : '&lac=' + area) : ''
 	};
@@ -376,9 +388,25 @@ function stationDetails(cell) {
 
 function stationButton(s) {
 	var preview = servingCell(s);
-	var hint = preview && preview.number ? ' · ' + (preview.lte ? 'eNB ' : 'CID ') + preview.number : '';
-	return E('button', { type:'button', 'class':'btn vt-station-button', 'aria-haspopup':'dialog', click:function(event) {
-		var button = event.currentTarget;
+	var hint = preview && preview.number ? E('span', { 'class':'vt-station-id' },
+		[ (preview.lte ? 'eNB ' : 'CID ') + preview.number ]) : '';
+	var label = _('БС на карте');
+	function mapLink(cell, title) {
+		var rendered = Date.now();
+		return E('a', { 'class':'btn cbi-button-action vt-map-button', href:cell.url, target:'_blank',
+			rel:'noopener noreferrer', referrerpolicy:'no-referrer',
+			title:_('Открыть 4Cells в новой вкладке. Сайт получит код сети и номер БС или соты.'),
+			click:function(event) {
+				// An old page or dialog must not silently navigate to a previous cell.
+				var elapsed = Date.now() - rendered;
+				if (elapsed >= 0 && elapsed <= 15000) return;
+				event.preventDefault();
+				return details();
+			}
+		}, [ title ]);
+	}
+	function details() {
+		if (button.disabled) return;
 		button.disabled = true;
 		// Read the router cache again, including when page auto-refresh is off.
 		return callStatus().then(requireStatus).then(servingCell).catch(function() { return null; }).then(function(cell) {
@@ -387,12 +415,24 @@ function stationButton(s) {
 				stationDetails(cell),
 				E('div', { 'class':'right', style:'display:flex;flex-wrap:wrap;justify-content:flex-end;gap:.6rem' }, [
 					E('button', { type:'button', 'class':'btn', click:function() { ui.hideModal(); } }, [ _('Закрыть') ]),
-					cell && cell.url ? E('a', { 'class':'btn cbi-button-action', href:cell.url, target:'_blank',
-						rel:'noopener noreferrer', referrerpolicy:'no-referrer' }, [ _('Открыть на 4Cells ↗') ]) : ''
+					cell && cell.url ? mapLink(cell, _('Открыть на 4Cells')) : ''
 				])
 			]);
 		});
-	} }, [ _('Базовая станция') + hint ]);
+	}
+	var button = E('button', { type:'button', 'class':'btn vt-station-button',
+		'aria-haspopup':'dialog', click:details }, [ _('Базовая станция'), hint ]);
+	var ready = preview && preview.url;
+	var reason = !s.present ? _('Модем не обнаружен.') :
+		record(s.telemetry).stale ? _('Ожидаем свежие данные модема.') :
+		record(s.serving)['Registration state'] === 'not-registered-searching' || csv(s.registration)[1] === '2'
+			? _('Идёт поиск сети.') : _('Ожидаем подтверждение сети и номера текущей соты.');
+	return E('div', { 'class':'vt-station-actions' }, [
+		button,
+		ready ? mapLink(preview, E('span', {}, [label, E('span', { 'class':'vt-map-site' }, ['4Cells'])])) :
+			E('button', { type:'button', 'class':'btn vt-map-button', disabled:true }, [label]),
+		ready ? '' : E('div', { 'class':'vt-hint' }, [ reason ])
+	]);
 }
 
 function networkHeader(s, net, ca, umts, session) {
@@ -415,15 +455,15 @@ function networkHeader(s, net, ca, umts, session) {
 		E('div', { 'class':'vt-provider' }, [
 			E('div', { 'class':'vt-caption' }, [model]),
 			E('strong', {}, [provider]),
-			address ? E('div', { 'class':'vt-hint' }, [address]) : '',
-			registered && s.type === 't99w175' && (net.rat === 'lte' || umts) ? stationButton(s) : ''
+			address ? E('div', { 'class':'vt-hint' }, [address]) : ''
 		]),
 		E('div', { 'class':'vt-carriers' }, [
 			technology ? E('strong', {}, [[technology,band].filter(Boolean).join(' · ')]) : '',
 			ca && registered ? E('div', {}, [ _('Агрегация') + ' · ' + ca.summary ]) : '',
 			ca && ca.states !== '-' ? E('div', { 'class':'vt-hint' }, [ca.states]) : '',
 			ca && ca.at !== '-' && ca.states === '-' ? E('div', { 'class':'vt-hint' }, ['AT · ' + ca.at]) : ''
-		])
+		]),
+		s.type === 't99w175' ? stationButton(s) : ''
 	]);
 }
 
@@ -431,10 +471,16 @@ function dashboardStyles() {
 	return E('style', {}, [
 		'.vtmodem-status{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}' +
 		'.vtmodem-status .cbi-section{scroll-margin:5rem;min-width:0}' +
-		'.vtmodem-status .vt-station-button{margin-top:.45rem;white-space:normal;max-width:100%;height:auto;font-weight:600}' +
+		'.vt-station-actions{display:flex;align-items:stretch;gap:.5rem;flex-wrap:wrap;flex:1 0 100%}' +
+		'.vt-station-actions .btn{display:flex;align-items:center;justify-content:center;white-space:normal;text-align:center;max-width:100%;height:auto;min-height:40px;font-weight:600;box-sizing:border-box}' +
+		'.vt-station-actions .vt-station-id{white-space:nowrap;font-weight:400;margin-left:.5rem}' +
+		'.vt-station-actions .vt-map-site{font-weight:400;margin-left:.5rem}' +
+		'.vt-station-actions .vt-hint{align-self:center}.vt-station-actions .btn:disabled{opacity:.65;cursor:default}' +
+		'.vt-station-actions a.vt-map-button{color:#fff;background:#08796d;border:1px solid #08796d;text-shadow:none;text-decoration:none}' +
+		'.vt-station-actions a.vt-map-button:hover,.vt-station-actions a.vt-map-button:focus{background:#045b52}' +
 		'.vt-station{overflow-wrap:anywhere;line-height:1.55}.vt-station .vt-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}' +
 		'.vt-station .vt-metric:last-child:nth-child(odd){grid-column:1/-1}' +
-		'.vtmodem-status .vt-overview{display:flex;align-items:center;gap:1rem;padding:1.15rem;border-radius:.65rem;' +
+		'.vtmodem-status .vt-overview{display:flex;align-items:center;flex-wrap:wrap;gap:.8rem;padding:1rem;border-radius:.65rem;' +
 			'background:linear-gradient(110deg,#1099871c,#3988c40e);border:1px solid #148c803d;margin-bottom:.75rem}' +
 		'.vt-bars{display:flex;gap:4px;align-items:end;flex:none}.vt-bars span{display:block;width:6px;border-radius:2px}' +
 		'.vt-provider strong{display:block;font-size:1.45rem;line-height:1.4}.vt-carriers{margin-left:auto;text-align:right;line-height:1.6}' +
@@ -448,7 +494,10 @@ function dashboardStyles() {
 		'.vtmodem-status .vt-data td{padding:.6rem;vertical-align:middle}.vtmodem-status .vt-data tr:nth-child(even){background:#8696a410}' +
 		'.vtmodem-status .vt-data{display:table;width:100%;table-layout:fixed}.vtmodem-status .vt-data tr{display:table-row}' +
 		'.vtmodem-status .vt-data td{display:table-cell;white-space:normal;overflow-wrap:anywhere}' +
-		'@media(max-width:600px){.vtmodem-status .vt-overview{flex-wrap:wrap;padding:.8rem}.vt-carriers{width:100%;text-align:left}' +
+		'@media(max-width:600px){.vtmodem-status .vt-overview{gap:.65rem;padding:.8rem}.vt-carriers{width:100%;text-align:left}' +
+		'.vt-station-actions .btn{flex:1 1 0;flex-direction:column;padding:.4rem;min-height:44px;line-height:1.3;font-size:.94rem}' +
+		'.vt-station-actions .vt-station-id,.vt-station-actions .vt-map-site{display:block;margin:.2rem 0 0}.vt-station-actions .vt-hint{width:100%}' +
+		'.vtmodem-status .vt-tools{gap:.45rem;margin:.4rem 0}.vtmodem-status .vt-tools label{font-size:.9rem}' +
 		'.vt-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.vt-metric{padding:.55rem}.vt-metric strong{font-size:.96rem}.vt-metric:last-child:nth-child(odd){grid-column:1/-1}' +
 		'.vtmodem-status .vt-data td{padding:.45rem .25rem;font-size:.88rem}.vtmodem-status .vt-tools label{flex:1 1 auto}}'
 	]);
@@ -504,7 +553,8 @@ function renderStatus(s, refresh) {
 		return E([], [
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, [ _('Модем не обнаружен') ]),
-				E('p', {}, [ _('Поддерживаемый модем сейчас недоступен.') ])
+				E('p', {}, [ _('Поддерживаемый модем сейчас недоступен.') ]),
+				stationButton(s)
 			])
 		]);
 	}
@@ -1169,13 +1219,12 @@ return view.extend({
 		var autoSelect = E('select', { 'style': 'width:auto', 'aria-label': _('Автообновление'),
 			'change': function(event) { setPeriod(Number(event.target.value)); } }, [
 			E('option', { 'value': '0' }, [ _('Выключено') ]),
-			E('option', { 'value': '5000' }, [ _('Каждые 5 секунд') ]),
-			E('option', { 'value': '10000' }, [ _('Каждые 10 секунд') ]),
-			E('option', { 'value': '30000', 'selected': 'selected' }, [ _('Каждые 30 секунд') ]),
-			E('option', { 'value': '60000' }, [ _('Каждые 60 секунд') ])
+			E('option', { 'value': '5000' }, [ _('5 с') ]),
+			E('option', { 'value': '10000' }, [ _('10 с') ]),
+			E('option', { 'value': '30000', 'selected': 'selected' }, [ _('30 с') ]),
+			E('option', { 'value': '60000' }, [ _('60 с') ])
 		]);
 		var root = E('div', { 'class': 'vtmodem-status' }, [
-			vtNav.header('status'),
 			dashboardStyles(),
 			E('div', { 'class': 'vt-tools' }, [
 				E('a', { href:'#vt-session' }, [ _('Соединение') ]),
@@ -1203,7 +1252,7 @@ return view.extend({
 			autoSelect.value = String(state.interval);
 			updated.textContent = state.lastSuccess === null || state.lastSuccess === undefined
 				? _('Успешных обновлений пока нет')
-				: _('Последнее успешное обновление: ') + new Date(state.lastSuccess).toLocaleString();
+				: _('Обновлено в ') + new Date(state.lastSuccess).toLocaleTimeString();
 			message.className = state.error ? 'alert-message warning' : '';
 			message.textContent = state.error
 				? _('Не удалось обновить данные. ') + (state.status

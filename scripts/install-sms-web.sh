@@ -2,6 +2,14 @@
 # Install only the SMS frontend. No service or modem connection is restarted.
 set -eu
 cd "$(dirname "$0")/.."
+# Only the standalone sms view from 2bfc608a3a37. A new
+# SHA256SUMS does not make a template-dependent page a compatible hotfix.
+page=package/vtmodem/files/www/luci-static/resources/view/vtmodem/sms.js
+if [ -e /usr/share/ucode/luci/template/vtmodem.ut ] ||
+   [ "$(sha256sum "$page" | cut -d ' ' -f 1)" != 7312973eb38c725e1a2e61d12ad4b24ff5ff73ff962359ae2fb8a4ca36cc4c19 ]; then
+	echo 'STOP: incompatible standalone sms page. Install the complete matching VT Modem package.' >&2
+	exit 1
+fi
 test "$(cat /tmp/sysinfo/board_name)" = 'vertell,vt-mt7621d'
 test "$(uci -q get network.modem.proto)" = 't99w175qmi'
 sha256sum -c SHA256SUMS

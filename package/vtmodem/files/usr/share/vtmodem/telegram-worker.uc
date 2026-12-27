@@ -44,6 +44,8 @@ function poll() {
 	let listed = json(r.output);
 	if (!listed?.ok || type(listed.messages) != 'array') return 'read';
 	if (listed.sim !== config.sim) { source = null; return 'sim'; }
+	// Once space is freed, newly visible old messages must be baselined again.
+	if (listed.truncated) { source = null; return 'overflow'; }
 	if (listed.storage != 'MT' && listed.storage != 'SM') return 'read';
 	let identity = m.generation + '/' + listed.storage;
 	let batch = candidates(listed.messages, seen ?? {}, sha256);

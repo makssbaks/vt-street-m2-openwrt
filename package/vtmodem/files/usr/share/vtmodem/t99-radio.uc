@@ -57,7 +57,7 @@ function parse_cells(out) {
 		if (m) {
 			secondary = m[1] != 'pcell';
 			cell = null;
-			let b = match(line, /(^|[ \t])lte_band:([0-9]+)([ \t]|$)/);
+			let b = match(line, /(^|[ \t])lte_band:[ \t]*([0-9]+)([ \t]|$)/);
 			if (!lte || !b)
 				continue;
 			cell = {
@@ -65,7 +65,7 @@ function parse_cells(out) {
 				band: +b[2], bandwidth_mhz: null, earfcn: null, pci: null,
 				rsrp_dbm: null, rsrq_db: null, rssi_dbm: null, snr_db: null
 			};
-			let width = match(line, /(^|[ \t])lte_band_width:([0-9]+(\.[0-9]+)?)MHz([ \t]|$)/);
+			let width = match(line, /(^|[ \t])lte_band_width:[ \t]*([0-9]+(\.[0-9]+)?)[ \t]*MHz([ \t]|$)/);
 			if (width)
 				cell.bandwidth_mhz = +width[2];
 			push(result.cells, cell);
@@ -78,17 +78,17 @@ function parse_cells(out) {
 			result.MCC = m[1];
 			result.MNC = length(m[2]) == 1 ? '0' + m[2] : m[2];
 		}
-		m = match(line, /^lte_cell_id:([0-9]{1,9})$/);
+		m = match(line, /^lte_cell_id:[ \t]*([0-9]{1,9})$/);
 		if (!secondary && m && +m[1] > 0 && +m[1] <= 268435455)
 			result.cell_id = +m[1];
-		m = match(line, /^lte_tac:([0-9]+)$/);
+		m = match(line, /^lte_tac:[ \t]*([0-9]{1,5})$/);
 		if (!secondary && m && +m[1] <= 65535)
 			result.tac = +m[1];
 		m = match(line, /^lte_tx_pwr:(-?[0-9]+(\.[0-9]+)?)dBm$/);
-		if (m)
+		if (!secondary && m)
 			result.tx_power_dbm = +m[1];
 		m = match(line, /^lte_ant_rsrp:rx_diversity:[0-9]+[ \t]*\(([^)]*)\)$/);
-		if (m) {
+		if (!secondary && m) {
 			let antennas = [];
 			for (let value in split(m[1], ',')) {
 				let a = match(trim(value), /^(-?[0-9]+(\.[0-9]+)?)dBm$/);
@@ -98,11 +98,11 @@ function parse_cells(out) {
 		}
 		if (!cell)
 			continue;
-		m = match(line, /(^|[ \t,])channel:([0-9]+)([ \t,]|$)/);
-		if (m)
+		m = match(line, /(^|[ \t,])channel:[ \t]*([0-9]+)([ \t,]|$)/);
+		if (m && +m[2] <= 262143)
 			cell.earfcn = +m[2];
-		m = match(line, /(^|[ \t,])pci:([0-9]+)([ \t,]|$)/);
-		if (m)
+		m = match(line, /(^|[ \t,])pci:[ \t]*([0-9]+)([ \t,]|$)/);
+		if (m && +m[2] <= 503)
 			cell.pci = +m[2];
 		m = match(line, /(^|[ \t,])lte_rsrp:(-?[0-9]+(\.[0-9]+)?)dBm([ \t,]|$)/);
 		if (m)

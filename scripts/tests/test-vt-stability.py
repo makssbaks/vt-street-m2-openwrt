@@ -59,6 +59,65 @@ class StabilityTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(calls, ['vnstat disable'])
 
+    def test_diagnostics_require_a_confirmed_idle_interface(self):
+        """Exercise the shipped worker with fake USB, AT, netifd and NAS."""
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            worker = (F/'usr/libexec/vtmodem-diagnostic').read_text().replace('vt-at ', 'fake_at ')
+            for prefix in ('/tmp/', '/var/run/', '/sys/bus/usb/devices/'):
+                worker = worker.replace(prefix, '$FIXTURE/')
+            (base/'t99w175-hotplug.ready').write_text('1-1\n')
+            (base/'1-1').mkdir()
+            (base/'vtmodem').mkdir()
+            log = base/'calls'
+            harness = r'''
+uci() { echo t99w175qmi; [ "$TEST" != bad_uci ]; }
+fake_at() {
+    case "$4" in
+        AT+CGMM) echo T99W175; [ "$TEST" != bad_model ] ;;
+        AT+CGATT?) echo '+CGATT: 0'; [ "$TEST" != bad_attach ] ;;
+        *) echo reset >> "$CALLS"; exit 1 ;;
+    esac
+}
+ifstatus() {
+    echo snapshot
+    [ "$TEST" != changed ] || echo 8 > "$dev"
+    [ "$TEST" != bad_status ]
+}
+jsonfilter() {
+    case "$TEST:$4" in
+        wrong:@.proto) echo dhcp ;;
+        *:@.proto) echo t99w175qmi ;;
+        connected:@.up|pending:@.pending) echo true ;;
+        missing:@.pending) return 1 ;;
+        partial:@.pending) echo false; return 1 ;;
+        reconnect:@.pending) if [ -s "$CALLS" ]; then echo true; else echo false; fi ;;
+        *:@.pending|*:@.up) echo false ;;
+        *) return 1 ;;
+    esac
+}
+'''
+            # The scan uses exec, so timeout must be an external test stub.
+            stub = base/'timeout'
+            stub.write_text('#!/bin/sh\necho nas >> "$CALLS"\n'
+                            'case "$*" in *--nas-get-serving-system*) echo ClientIdsExhausted; exit 1 ;; esac\n')
+            stub.chmod(0o700)
+            for test in ('idle', 'wrong', 'bad_uci', 'bad_status', 'connected', 'pending',
+                         'missing', 'partial', 'bad_model', 'bad_attach', 'changed', 'reconnect'):
+                with self.subTest(test=test):
+                    log.write_text('')
+                    (base/'1-1/devnum').write_text('7\n')
+                    action = 'recover' if test == 'reconnect' else 'scan'
+                    result = subprocess.run(['sh', '-c', harness + worker, 'test', action, '1-1:7'],
+                        env=dict(os.environ, PATH=d + ':' + os.environ['PATH'], CALLS=str(log), TEST=test, FIXTURE=d),
+                        text=True, capture_output=True, timeout=3)
+                    self.assertEqual(result.returncode == 0, test == 'idle', result.stderr)
+                    reason = {'idle': '', 'bad_uci': 'PROTOCOL', 'bad_model': 'MODEL',
+                              'bad_attach': 'ATTACHED_OR_UNKNOWN', 'changed': 'DEVICE_CHANGED'}
+                    self.assertEqual(result.stdout.strip(), reason.get(test, 'CONNECTED_OR_UNKNOWN'))
+                    self.assertEqual(log.read_text(), 'nas\n' if test in ('idle', 'reconnect') else '')
+                    self.assertFalse((base/'vtmodem/reset.stamp').exists())
+
     def test_connection_launcher_busy_does_not_execute(self):
         source=(F/'usr/libexec/vtmodem-connection').read_text()
         with tempfile.TemporaryDirectory() as d:

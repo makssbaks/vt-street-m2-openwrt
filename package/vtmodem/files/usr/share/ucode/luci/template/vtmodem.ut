@@ -1,0 +1,52 @@
+{%
+	import { readfile } from 'fs';
+
+	const pages = [
+		['status', 'Сеть'], ['radio', 'Радио'], ['sms', 'SMS'],
+		['telegram', 'Telegram'], ['esim', 'eSIM'], ['performance', 'Нагрузка']
+	];
+	let current = 'status';
+	for (let page in pages)
+		if (ctx.path[2] == page[0])
+			current = page[0];
+
+	let run;
+	try {
+		let meta = json(readfile('/etc/vt-build.json') ?? '{}');
+		if (type(meta.build_run) == 'int' && meta.build_run > 0)
+			run = meta.build_run;
+	}
+	catch (e) {}
+
+	// LuCI versions view resources from the query string of luci.js.
+	// Separate releases even on images with reproducible package timestamps.
+	include('header', { pkgs_update_time: (pkgs_update_time ?? 0) + '-vt28-' + (run ?? 0) });
+-%}
+<style>
+	.vt-head{margin-bottom:.85rem}
+	.vt-head h2{display:flex;align-items:center;justify-content:space-between;margin:.25rem 0 .5rem!important;line-height:1.4}
+	.vt-head small{color:inherit;opacity:.72;font-size:.86rem;font-weight:400}
+	.vt-head .vt-tabs{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:3px;border-bottom:1px solid #8797aa55}
+	.vt-head .vt-tabs a{display:flex;align-items:center;justify-content:center;padding:.4rem .1rem;min-height:42px;box-sizing:border-box;
+		color:inherit;text-decoration:none;font-weight:600;border-radius:6px 6px 0 0;border-bottom:3px solid transparent}
+	.vt-head .vt-tabs a:hover,.vt-head .vt-tabs a:focus-visible{background:#8294a51c}
+	.vt-head .vt-tabs a[aria-current]{background:#14988c20;border-color:#169789}
+	@media(max-width:650px){.vt-head .vt-tabs{grid-template-columns:repeat(3,minmax(0,1fr))}}
+</style>
+<div class="vt-head">
+	<h2>VT Modem <small>r28{% if (run): %} · №{{ run }}{% endif %}</small></h2>
+	<nav class="vt-tabs" aria-label="Разделы VT Modem">
+		{% for (let page in pages): %}
+		<a href="{{ dispatcher.build_url('admin', 'vtmodem', page[0]) }}" target="_self"{% if (page[0] == current): %} aria-current="page"{% endif %}>{{ page[1] }}</a>
+		{% endfor %}
+	</nav>
+</div>
+<div id="view">
+	<div class="spinning">Загрузка…</div>
+	<script>
+		L.require('ui').then(function(ui) {
+			ui.instantiateView('vtmodem/{{ current }}');
+		});
+	</script>
+</div>
+{% include('footer') %}

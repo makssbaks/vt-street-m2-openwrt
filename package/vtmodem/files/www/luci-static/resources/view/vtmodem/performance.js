@@ -1,6 +1,5 @@
 'use strict';
 'require view';
-'require vtmodem.navigation as vtNav';
 'require poll';
 'require rpc';
 
@@ -101,7 +100,6 @@ return view.extend({
 		var last = null, source = null, peaks = {}, generation = 0, active = false, mounted = false, pending = false;
 		var body = E('div', {}, [_('Получение показаний…')]);
 		var root = E('div', { 'style': 'overflow-wrap:anywhere' }, [
-			vtNav.header('performance'),
 			E('p', {}, [_('Оставьте страницу открытой и запустите тест скорости на другом устройстве в сети. Каждые 2 секунды сравниваются загрузка CPU и весь трафик wwan0. Возле каждого пика указан CPU за тот же интервал.')]),
 			E('button', { 'class': 'btn', 'type': 'button', 'click': function() {
 				peaks = {};

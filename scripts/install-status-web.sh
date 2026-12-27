@@ -2,6 +2,14 @@
 # Update only the Status page; no service restart or modem command.
 set -eu
 cd "$(dirname "$0")/.."
+# Only the standalone status view from 0bd441138ff1. A new
+# SHA256SUMS does not make a template-dependent page a compatible hotfix.
+page=package/vtmodem/files/www/luci-static/resources/view/vtmodem/status.js
+if [ -e /usr/share/ucode/luci/template/vtmodem.ut ] ||
+   [ "$(sha256sum "$page" | cut -d ' ' -f 1)" != c4eae417e7a9827c4cc7b650d004416b5a6578c44b3288a37b143e086281c9c0 ]; then
+	echo 'STOP: incompatible standalone status page. Install the complete matching VT Modem package.' >&2
+	exit 1
+fi
 test "$(cat /tmp/sysinfo/board_name)" = 'vertell,vt-mt7621d'
 test "$(uci -q get network.modem.proto)" = 't99w175qmi'
 sha256sum -c SHA256SUMS

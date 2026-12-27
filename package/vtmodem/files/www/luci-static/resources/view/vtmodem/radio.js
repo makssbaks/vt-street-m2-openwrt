@@ -1,6 +1,5 @@
 'use strict';
 'require view';
-'require vtmodem.navigation as vtNav';
 'require rpc';
 'require ui';
 'require request';
@@ -214,7 +213,6 @@ return view.extend({
 		var writable = L.hasViewPermission() === true;
 		var root = E('div'), result = E('div', { 'role': 'status', 'aria-live': 'polite' });
 		var body = E('div'), refresh;
-		root.appendChild(vtNav.header('radio'));
 		root.appendChild(E('p', {}, [ _('Режим сети, диапазоны LTE и фиксация соты. Изменения выполняются только после подтверждения.') ]));
 		root.appendChild(result);
 		root.appendChild(body);

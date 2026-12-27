@@ -51,6 +51,7 @@ for VT_TEST in \
   test-t99-session.uc \
   test-t99-control.uc \
   test-t99-control-rpc.uc \
+  test-vtmodem-template.uc \
   test-vtmodem-collector.uc \
   test-vtmodem-esim.uc \
   test-vtmodem-performance.uc \

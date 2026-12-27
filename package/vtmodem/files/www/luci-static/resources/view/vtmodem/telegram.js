@@ -1,7 +1,6 @@
 'use strict';
 'require view';
 'require rpc';
-'require vtmodem.navigation as vtNav';
 
 var read = rpc.declare({ object: 'vtmodem', method: 'telegram_status', expect: {}, reject: true });
 var save = rpc.declare({ object: 'vtmodem', method: 'telegram_save',
@@ -18,6 +17,7 @@ function explanation(code) {
 		offline: _('Нет соединения с Telegram. Проверьте интернет, прокси и время на роутере.'),
 		uncertain: _('Ответ не получен. Проверьте чат. Автоматического повтора не будет.'),
 		limit: _('Telegram временно ограничил отправку.'), read: _('Не удалось прочитать SMS или ICCID.'),
+		overflow: _('Список SMS слишком большой. Пересылка приостановлена. После освобождения места первое полное чтение пропустит старые SMS.'),
 		absent: _('Ожидание T99W175'), sim: _('Проверьте выбранную SIM и дождитесь её определения на странице «Сеть».'),
 		invalid: _('Проверьте токен, числовой ID чата и адрес прокси.'),
 		reenter: _('Для смены SIM, чата или прокси введите токен заново.'),
@@ -30,7 +30,7 @@ function explanation(code) {
 return view.extend({
 	load: function() { return read().catch(function() { return null; }); },
 	render: function(initial) {
-		var root = E('div', {}, [ vtNav.header('telegram') ]);
+		var root = E('div');
 		if (!initial || !initial.ok || !L.hasViewPermission()) {
 			root.appendChild(E('p', {}, [ _('Для настройки бота нужны права записи и доступ к службе VT Modem.') ]));
 			return root;

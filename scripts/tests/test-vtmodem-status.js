@@ -355,10 +355,27 @@ const stationPage = new Function('rpc', 'ui', '_', 'E', pureSource)(
 );
 async function testStation() {
 	const button = findNode(stationPage.render(registered), 'button');
-	assert.equal(text(button), 'Базовая станция · eNB 463546');
+	assert.equal(text(button), 'Базовая станцияeNB 463546');
 	assert.equal(calls, 0);
-	assert.ok(!findNode(stationPage.render(registered), 'a'));
-	assert.ok(!findNode(stationPage.render({ ...registered, serving: umtsFixture.serving }), 'button'));
+	const direct = findNode(stationPage.render(registered), 'a');
+	assert.match(text(direct), /БС на карте.*4Cells/);
+	assert.equal(direct.attrs.href, url4g);
+	assert.equal(direct.attrs.rel, 'noopener noreferrer');
+	assert.equal(direct.attrs.referrerpolicy, 'no-referrer');
+	assert.equal(findNode(stationPage.render(three), 'a').attrs.href, url3g);
+	const lost = stationPage.render({ ...registered, serving: umtsFixture.serving });
+	assert.match(text(lost), /БС на карте.*Идёт поиск сети/);
+	assert.ok(!findNode(lost, 'a'));
+	assert.match(text(stationPage.render({ present:false })), /БС на карте/);
+	const now = Date.now;
+	try {
+		let expired = false;
+		Date.now = () => now() + 60000;
+		cachedStatus = three;
+		await direct.attrs.click({ preventDefault: () => { expired = true; } });
+		assert.ok(expired);
+		assert.equal(findNode(modal, 'a').attrs.href, url3g);
+	} finally { Date.now = now; }
 	async function open(overrides) {
 		cachedStatus = { ...registered, ...overrides };
 		modal = null;
@@ -376,6 +393,20 @@ async function testStation() {
 	assert.doesNotMatch(text(modal), /25099|6350|B20/);
 	assert.equal((await open({location: null})).href, url4g);
 	assert.equal((await open({t99_radio: null})).href, url4g);
+	const nas = { ...registered.serving, id:118667785, area:1446 };
+	assert.equal((await open({serving:nas, location:null, t99_radio:null})).href, url4g);
+	assert.equal(await open({serving:{...nas, id:118667786}}), undefined);
+	const at = {serving:null, location:null, registration:'2,5', telemetry:{stale:false,
+		sources:{registration:sample, t99_radio:sample}}};
+	assert.equal((await open(at)).href, url4g);
+	assert.equal(await open({...at, registration:'2,2'}), undefined);
+	assert.equal(await open({...at, serving:umtsFixture.serving, telemetry:{stale:false,
+		sources:{...at.telemetry.sources, serving:sample}}}), undefined);
+	assert.equal(await open({...at, telemetry:{stale:false,
+		sources:{...at.telemetry.sources, registration:{...sample, age_seconds:36}}}}), undefined);
+	assert.equal(await open({...at, t99_radio:{cells:[{role:'secondary', band:20}]}}), undefined);
+	assert.equal((await open({...three, location:null,
+		serving:{...three.serving, id:621800, area:3280}})).href, url3g);
 	assert.equal((await open(three)).href, url3g);
 	assert.equal((await open({ ...three, location: { ...three.location, short_id:31976, id:null } })).href, url3g);
 	assert.equal((await open({ ...three, serving: { ...three.serving, MNC:'01' } })).href, url3g.replace('250020', '250001'));

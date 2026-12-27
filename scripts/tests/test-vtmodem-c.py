@@ -79,7 +79,7 @@ def run():
         lockflag = '-DLOCK_FILE="' + str(lock) + '"'
         at, sms = tmp / 'vt-at', tmp / 'vt-sms'
         compile_c(SRC / 'vt-at.c', at, lockflag)
-        compile_c(SRC / 'vt-sms.c', sms, lockflag, '-DSEND_TIMEOUT_MS=220')
+        compile_c(SRC / 'vt-sms.c', sms, lockflag, '-DSEND_TIMEOUT_MS=220', '-DMAX_MESSAGES=2')
 
         # Terminal result framing and partial answers, including an unterminated OK.
         for payload, expected in [(b'\r\n^SLMODE:1,2\r\n', 3), (b'\r\nOK', 3),
@@ -110,6 +110,16 @@ def run():
 #include <sys/socket.h>
 int main(void) {
     struct sms_msg m = { .id = 7 };
+    /* Keep a full 512-slot inbox under 1 MiB on the MT7621. */
+    assert(sizeof(m) * MAX_MESSAGES <= 1024 * 1024);
+    uint8_t plain[160], packed[140] = {0}, ucs[140];
+    memset(plain, 0x01, sizeof(plain)); /* 160 pound signs */
+    pack_septets(packed, 0, plain, sizeof(plain));
+    assert(decode_gsm_text(packed, sizeof(packed), 160, 0, m.text, sizeof(m.text)) == 0);
+    assert(strlen(m.text) == 320);
+    memset(ucs, 0x30, sizeof(ucs)); /* 70 three-byte characters in UTF-8 */
+    assert(decode_ucs2_text(ucs, sizeof(ucs), m.text, sizeof(m.text)) == 0);
+    assert(strlen(m.text) == 210);
     assert(decode_deliver_pdu("00000291210000629031419312000541", &m) < 0);
     assert(decode_deliver_pdu("004002912100086290314193120001050003090201", &m) < 0);
     assert(!m.concat_ref && !m.concat_total && !m.concat_seq);
@@ -198,6 +208,19 @@ int main(void) {
         for reply in [changed_reply, list_reply]:
             rc, out, _, _, _ = emulate(sms, ['list-forward'], reply)
             assert rc and not json.loads(out)['ok'] and 'messages' not in json.loads(out)
+
+        # A partial list is explicit to LuCI and must never serve as the
+        # notifier's initial snapshot, even if every included PDU is valid.
+        def full_reply(kind, line, commands, pdus):
+            if line == 'AT+CMGL=4':
+                return (''.join(f'\r\n+CMGL: {i},0,,16\r\n' + VALID for i in range(3)) +
+                        '\r\nOK\r\n').encode()
+            return forward_reply(kind, line, commands, pdus)
+        for cmd, count in [('list', 2), ('list-forward', 0)]:
+            rc, out, _, _, _ = emulate(sms, [cmd], full_reply)
+            result = json.loads(out)
+            assert rc == 0 and result['ok'] and result['truncated'] is True
+            assert len(result['messages']) == count
 
         # Delete only the exact item shown to the user, and require a final OK.
         for current, final, expected_rc, unknown in [(OTHER, b'\r\nOK\r\n', 2, False),

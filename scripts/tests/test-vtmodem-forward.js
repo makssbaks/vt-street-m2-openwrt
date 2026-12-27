@@ -9,15 +9,11 @@ const element = (tag, attrs, children) => ({
 	replaceChildren(...nodes){this.children = nodes;}
 });
 const L = { url:(...args)=>args.join('/'), hasViewPermission:()=>true };
-const nav = new Function('baseclass','E','_','L',js('vtmodem/navigation'))({extend:x=>x},element,x=>x,L);
-const tabs = nav.header('sms').children[2].children;
-assert.equal(tabs.length,6);
-assert.equal(tabs.filter(n=>n.attrs['aria-current']).length,1);
-for (let link of tabs) {
-	const page = menu[link.attrs.href];
-	assert.equal(page.title, link.children[0]);
-	assert.equal(page.action.path, link.attrs.href.slice(6));
-	assert.match(js('view/'+page.action.path), /require vtmodem\.navigation as vtNav/);
+for (let [key, page] of Object.entries(menu)) {
+	if (key === 'admin/vtmodem') continue;
+	assert.deepEqual(page.action, { type:'template', path:'vtmodem' });
+	assert.deepEqual(page.depends.acl, ['luci-app-vtmodem']);
+	assert.doesNotMatch(js('view/'+key.slice(6)), /vtNav/);
 }
 assert(!menu['admin/status/vtmodem']);
 function walk(n) { return n && n.tag ? [n,...n.children.flatMap(walk)] : []; }
@@ -37,8 +33,8 @@ const rpc = {declare: spec => async (...args) => {
 	}
 	return current;
 }};
-const page = new Function('view','E','_','L','vtNav','window','rpc',js('view/vtmodem/telegram'))(
-	{extend:x=>x},element,x=>x,L,nav,{confirm:()=>allow},rpc);
+const page = new Function('view','E','_','L','window','rpc',js('view/vtmodem/telegram'))(
+	{extend:x=>x},element,x=>x,L,{confirm:()=>allow},rpc);
 (async()=>{
 	let tree = page.render(await page.load());
 	let [enable,token,chat,proxy] = walk(tree).filter(n=>n.tag==='input');

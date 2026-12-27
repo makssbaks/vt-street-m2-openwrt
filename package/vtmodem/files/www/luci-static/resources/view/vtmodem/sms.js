@@ -1,6 +1,5 @@
 'use strict';
 'require view';
-'require vtmodem.navigation as vtNav';
 'require rpc';
 'require ui';
 
@@ -298,9 +297,9 @@ return view.extend({
 
 	render: function(data) {
 		var self = this;
+		var writable = L.hasViewPermission() === true;
 		data = data || {};
 		var root = E('div', { 'class': 'vt-sms' });
-		root.appendChild(vtNav.header('sms'));
 		root.appendChild(E('style', {}, [
 			'.vt-sms [hidden]{display:none!important}' +
 			'.vt-sms-row{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}' +
@@ -323,7 +322,7 @@ return view.extend({
 
 		var active = null, reading = false, listInvalid = false, deleteButtons = [], inboxGeneration = 0;
 		var draftVersion = 0, lastSend = null, section = 'inbox';
-		var inbox = null;
+		var inbox = null, shownCount = 0, inboxTruncated = false;
 		var phone = E('input', {
 			'class': 'cbi-input-text', 'id': 'vt-sms-phone', 'type': 'tel', 'placeholder': _('+7… или короткий номер'),
 			'style': 'width:100%; max-width:420px'
@@ -345,7 +344,7 @@ return view.extend({
 		phone.addEventListener('input', function() { draftVersion++; });
 
 		function controls() {
-			sendButton.disabled = !!active || reading;
+			sendButton.disabled = !writable || !!active || reading;
 			refreshButton.disabled = !!active || reading;
 			deleteButtons.forEach(function(entry) {
 				entry.button.disabled = !!active || reading || listInvalid || !entry.valid;
@@ -475,7 +474,7 @@ return view.extend({
 		}
 
 		function startWrite(j, start) {
-			if (active || reading)
+			if (!writable || active || reading)
 				return Promise.resolve();
 			active = j;
 			saveJob(j);
@@ -527,6 +526,7 @@ return view.extend({
 		}
 
 		function showSection(key) {
+			if (!writable && key !== 'inbox') return;
 			section = key;
 			Object.keys(panels).forEach(function(k) {
 				panels[k].hidden = k !== key;
@@ -591,18 +591,18 @@ return view.extend({
 			var selected = selection();
 			var available = deleteButtons.filter(function(item) { return item.valid; }).length;
 			var parts = selected.reduce(function(n, item) { return n + item.parts.length; }, 0);
-			var blocked = !!active || reading || listInvalid;
+			var blocked = !writable || !!active || reading || listInvalid;
 			selectAll.disabled = blocked || !available;
 			selectAll.checked = !!available && selected.length === available;
 			selectAll.indeterminate = !!selected.length && !selectAll.checked;
 			deleteSelected.disabled = blocked || !selected.length || parts > 64;
 			inboxCount.textContent = parts > 64 ? _('Можно удалить до 64 частей за один раз.') :
 				selected.length ? String.format(_('Выбрано SMS: %d · частей: %d'), selected.length, parts) :
-				inbox ? String.format(_('Показано %d из %d'), deleteButtons.length, inbox.length) : '';
+				inbox ? String.format(_('Показано %d из %d'), shownCount, inbox.length) : '';
 		}
 
 		function removeParts(parts, generation, count) {
-			if (active || reading || listInvalid || generation !== inboxGeneration || !validParts(parts)) return;
+			if (!writable || active || reading || listInvalid || generation !== inboxGeneration || !validParts(parts)) return;
 			if (!confirm(String.format(_('Удалить SMS с модема? Сообщений: %d, частей: %d.'), count, parts.length))) return;
 			invalidateInbox();
 			var j = { kind: 'delete', id: requestId(), total: parts.length };
@@ -633,6 +633,7 @@ return view.extend({
 				return;
 			}
 			listInvalid = false;
+			inboxTruncated = r.truncated === true;
 			inbox = mergeMessages(r.messages);
 			filterInbox();
 		}
@@ -642,7 +643,17 @@ return view.extend({
 			var generation = ++inboxGeneration;
 			deleteButtons = [];
 			inboxContent.replaceChildren();
-			matching(inbox, inboxSearch).forEach(function(m) {
+			if (inboxTruncated)
+				inboxContent.appendChild(E('p', { 'class': 'alert-message warning' }, [
+					_('Показана только часть SMS. Поиск и выбор действуют в пределах загруженного списка. Пересылка в Telegram приостановлена до полного чтения.')
+				]));
+			var matches = matching(inbox, inboxSearch);
+			shownCount = matches.length;
+			matches.forEach(function(m) {
+				if (!writable) {
+					inboxContent.appendChild(receivedCard(m));
+					return;
+				}
 				var valid = validParts(m.parts);
 				var checkbox = E('input', { 'type': 'checkbox',
 					'aria-label': String.format(_('Выбрать SMS от %s'), text(m.sender)) });
@@ -654,16 +665,16 @@ return view.extend({
 				deleteButtons.push({ button: del, checkbox: checkbox, parts: m.parts, valid: valid });
 				inboxContent.appendChild(receivedCard(m, checkbox, del));
 			});
-			if (!deleteButtons.length)
+			if (!matches.length)
 				inboxContent.appendChild(E('p', {}, [ inbox.length ? _('Совпадений нет.') : _('Сообщений нет.') ]));
 			controls();
 		}
 
 		function receivedCard(m, checkbox, del) {
 			var actions = [];
-			if (/^\+?[0-9]{1,20}$/.test(m.sender))
+			if (writable && /^\+?[0-9]{1,20}$/.test(m.sender))
 				actions.push(action(_('Ответить'), function() { editDraft(m.sender, ''); }));
-			if (m.text && m.complete)
+			if (writable && m.text && m.complete)
 				actions.push(action(_('Переслать'), function() { editDraft('', m.text); }));
 			if (del) actions.push(del);
 			var detail = m.merge_warning || (m.total > 1 ?
@@ -762,10 +773,10 @@ return view.extend({
 			compose: composePanel,
 			inbox: E('div', { 'class': 'cbi-section' }, [
 				E('div', { 'class': 'vt-sms-row' }, [
-					inboxSearch, refreshButton, deleteSelected
+					inboxSearch, refreshButton, writable ? deleteSelected : ''
 				]),
 				E('div', { 'class': 'vt-sms-row', 'style': 'margin:.8rem 0' }, [
-					E('label', {}, [ selectAll, ' ', _('Выбрать все показанные') ]), inboxCount
+					writable ? E('label', {}, [ selectAll, ' ', _('Выбрать все показанные') ]) : '', inboxCount
 				]),
 				inboxContent
 			]),
@@ -778,17 +789,22 @@ return view.extend({
 			archive: action(_('Архив'), function() { return showSection('archive'); }),
 			compose: action(_('Написать SMS'), function() { return showSection('compose'); })
 		};
-		root.appendChild(E('div', { 'class': 'vt-sms-row vt-sms-nav', 'role': 'group',
-			'aria-label': _('Разделы SMS') }, [ tabs.inbox, tabs.outbox, tabs.archive, tabs.compose ]));
+		if (writable)
+			root.appendChild(E('div', { 'class': 'vt-sms-row vt-sms-nav', 'role': 'group',
+				'aria-label': _('Разделы SMS') }, [ tabs.inbox, tabs.outbox, tabs.archive, tabs.compose ]));
+		else
+			root.appendChild(E('h3', {}, [ _('Входящие · только чтение') ]));
 		root.appendChild(resultBox);
 		root.appendChild(jobBox);
-		root.appendChild(panels.compose);
+		if (writable) root.appendChild(panels.compose);
 		root.appendChild(panels.inbox);
-		root.appendChild(panels.outbox);
-		root.appendChild(panels.archive);
+		if (writable) {
+			root.appendChild(panels.outbox);
+			root.appendChild(panels.archive);
+		}
 		showSection('inbox');
 		updateEstimate();
-		var resumed = storedJob();
+		var resumed = writable && storedJob();
 		if (Array.isArray(data.messages) || data.ok === false)
 			drawInbox(data);
 		if (resumed) {

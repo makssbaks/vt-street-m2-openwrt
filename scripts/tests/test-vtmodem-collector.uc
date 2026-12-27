@@ -124,6 +124,35 @@ let pcs = "Full operator code info:\n MCC: '250'\n MNC: '1'\n MNC with PCS digit
 assert(sample_for('serving', roamer + pcs).MNC === '001' &&
 	sample_for('serving', roamer + replace(pcs, "'1'", "'99'")).MNC === '01',
 	'PCS padding only applies to the matching registered PLMN');
+let dual = `Registration state: 'registered'
+ Radio interfaces: '2'
+  [0]: '5gnr'
+  [1]: 'lte'
+ Roaming status: 'on'
+ Data service capabilities: '1'
+  [0]: 'umts'
+ Current PLMN:
+  MCC: '250'
+  MNC: '20'
+ 3GPP location area code: '3280'
+ 3GPP cell ID: '118667785'
+ CDMA system info:
+  MCC: '123'
+ LTE tracking area code: '1446'`;
+let dual_site = sample_for('serving', dual);
+assert(dual_site.rat === 'lte' && dual_site.MCC === '250' && dual_site.MNC === '20' &&
+	dual_site.id === 118667785 && dual_site.area === 1446,
+	'LTE anchor and cell from one serving snapshot, not CDMA or capability labels');
+let no_lte = sample_for('serving', replace(dual, "[1]: 'lte'", "[1]: '5gnr'"));
+assert(no_lte.rat == null && no_lte.id == null, 'Capabilities are not a serving interface');
+let three_site = sample_for('serving', replace(dual, "[1]: 'lte'", "[1]: 'umts'"));
+assert(three_site.rat === 'umts' && three_site.area === 3280, 'UMTS uses the 3GPP LAC, not TAC');
+let limited_site = sample_for('serving', replace(dual, "'registered'", "'not-registered-searching'"));
+assert(limited_site.id == null && limited_site.area == null, 'Ignore IDs without registration');
+let invalid_site = sample_for('serving', replace(replace(dual, '118667785', '4294967295'), '1446', '65535'));
+assert(invalid_site.id == null && invalid_site.area == null, 'Reject missing identity sentinels');
+let full_only = sample_for('serving', "Registration state: 'registered'\n [0]: 'lte'\n" + pcs);
+assert(full_only.MCC === '250' && full_only.MNC === '001', 'Complete NAS operator code when current PLMN block is absent');
 let scan = parse_scan("Network [0]:\n MCC: '250'\n MNC: '20'\nNetwork [0]:\n RAT: 'umts'");
 assert(length(scan) == 1 && scan[0].MCC == '250' && scan[0].RAT == 'umts', 'Join scan blocks');
 

@@ -303,7 +303,7 @@ async function viewTests() {
 	let done = button.attrs.click(); await flush();
 	queries[1].resolve({ present: true, model: 'T99 test fixture' }); await done;
 	assert.match(root.textContent, /T99 test fixture/);
-	assert.match(root.textContent, /Последнее успешное обновление/);
+	assert.match(root.textContent, /Обновлено в/);
 	assert.doesNotMatch(root.textContent, /Не удалось обновить данные/);
 	done = button.attrs.click(); await flush();
 	assert.equal(button.disabled, true);

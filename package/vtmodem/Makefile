@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=vtmodem
-PKG_RELEASE:=27
+PKG_RELEASE:=28
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -92,6 +92,9 @@ define Package/vtmodem/install
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d
 	$(INSTALL_DATA) ./files/usr/share/luci/menu.d/luci-app-vtmodem.json \
 		$(1)/usr/share/luci/menu.d/luci-app-vtmodem.json
+
+	$(INSTALL_DIR) $(1)/usr/share/ucode/luci/template
+	$(INSTALL_DATA) ./files/usr/share/ucode/luci/template/vtmodem.ut $(1)/usr/share/ucode/luci/template/
 
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/protocol
 	$(INSTALL_DATA) ./files/www/luci-static/resources/protocol/t99w175qmi.js \

@@ -22,7 +22,7 @@ drivers = report["payload"]["LPAC_APDU"]
 if not isinstance(drivers, list) or not {"qmi", "uqmi"}.issubset(drivers):
     raise SystemExit("Missing QMI or UQMI driver in target lpac")
 '
-for test in test-t99-control.uc test-vtmodem-sms-jobs.uc test-t99-control-rpc.uc test-vtmodem-connection.uc test-vtmodem-collector.uc test-vtmodem-esim.uc test-vtmodem-forward.uc; do
+for test in test-t99-control.uc test-vtmodem-sms-jobs.uc test-t99-control-rpc.uc test-vtmodem-connection.uc test-vtmodem-template.uc test-vtmodem-collector.uc test-vtmodem-esim.uc test-vtmodem-forward.uc; do
   echo "===== ACTUAL MIPS/MUSL $test ====="
   timeout --kill-after=5s 30s "$QEMU" -L "$ROOT" "$ROOT/usr/bin/ucode" \
     -L "$ROOT/usr/lib/ucode/*.so" "scripts/tests/$test"

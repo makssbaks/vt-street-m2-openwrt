@@ -31,7 +31,7 @@ async function harness(replies) {
 	const page = new Function('vtNav', 'view', 'rpc', 'E', '_', 'window', src)(
 		{ header: id => element('h2', {}, [id]) }, { extend: x => x }, rpc, element, x => x, { setTimeout: fn => fn() });
 	const root = page.render(await page.load());
-	return { calls, root, button: root.children[1].children[2] };
+	return { calls, root, button: root.children[0].children[2] };
 }
 
 (async function() {
