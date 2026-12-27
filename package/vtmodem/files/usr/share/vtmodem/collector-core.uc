@@ -306,11 +306,28 @@ function apply_sample(cache, spec, reply, now, wall) {
 	src.max_age = spec.max_age;
 	let value = null;
 	if (reply.ok) try { value = spec.parse(reply.output); } catch (e) {}
-	if (spec.name == 'serving' && cache.status.qmi_radio?.secondary != null) {
-		let prev = cache.status.serving;
-		if (value?.rat != 'lte' || value['Registration state'] != 'registered' ||
-		    prev?.MCC != value.MCC || prev?.MNC != value.MNC)
-			cache.status.qmi_radio.secondary = null;
+	if (cache.status.qmi_radio?.secondary != null) {
+		// CPHY has no global cell ID. A newer NAS snapshot can invalidate
+		// it even when the same operator reuses the channel and PCI.
+		let prev = cache.status[spec.name];
+		if (spec.name == 'serving') {
+			// Consistently omitted optional fields are fine. If identity
+			// changes or becomes incomplete, wait for another CPHY sample.
+			if (value?.rat != 'lte' || value['Registration state'] != 'registered' ||
+			    prev?.MCC !== value.MCC || prev?.MNC !== value.MNC ||
+			    prev?.id !== value.id || prev?.area !== value.area)
+				cache.status.qmi_radio.secondary = null;
+		}
+		// Some modems never include ECI/TAC in the serving-system reply.
+		// A confirmed handover in either independent feed still counts.
+		else if (prev && value && (spec.name == 'location' || spec.name == 't99_radio')) {
+			let id = spec.name == 'location' ? 'id' : 'cell_id';
+			let area = spec.name == 'location' ? 'area' : 'tac';
+			if ((spec.name == 'location' && value.rat != 'lte') ||
+			    (prev[id] != null && value[id] != null && prev[id] != value[id]) ||
+			    (prev[area] != null && value[area] != null && prev[area] != value[area]))
+				cache.status.qmi_radio.secondary = null;
+		}
 	}
 	if (value != null) {
 		cache.status[spec.name] = value;

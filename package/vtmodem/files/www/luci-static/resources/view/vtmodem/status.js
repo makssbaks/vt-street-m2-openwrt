@@ -52,6 +52,8 @@ function operatorName(v) {
 }
 
 function collapseOperator(value) {
+	// T99W175 can concatenate the T2 network and SIM service names.
+	if (/^t2 t2 Black$/i.test(value)) return value.substring(3);
 	// Collapse only two exactly equal whole phrases separated by one space.
 	var middle = (value.length - 1) / 2;
 	return middle > 0 && middle % 1 === 0 && value.charAt(middle) === ' '
@@ -616,18 +618,23 @@ function renderStatus(s, refresh) {
 		if (umts) radioRows.push(row(_('Диапазон 3G'), qmiRadio.wcdma ? 'WCDMA ' + qmiRadio.wcdma : 'UMTS'),
 			row('UARFCN', measurement(loc.channel)), row('PSC', measurement(loc.code)),
 			row('LAC', measurement(loc.area)), row(_('Идентификатор соты'), measurement(loc.id)));
-		else radioRows.push(
-			row(_('Диапазон LTE'), bandName(ca.radio.band)),
-			row(_('EARFCN'), measurement(ca.radio.earfcn)),
-			row(_('Ширина канала'), measurement(ca.radio.bandwidth_mhz, 'MHz')),
-			row(_('Агрегация LTE'), ca.summary),
-			row(_('Дополнительные несущие · QMI'), ca.states),
-			row(_('Список несущих · AT^CA_INFO?'), ca.at),
-			row(_('Идентификатор соты'), measurement(t99Radio.cell_id != null ? t99Radio.cell_id : loc.id)),
-			row(_('TAC'), measurement(t99Radio.tac)),
-			row(_('Мощность передачи'), measurement(t99Radio.tx_power_dbm, 'dBm')),
-			row(_('RSRP по антеннам'), antennaSignal(t99Radio.antenna_rsrp_dbm))
-		);
+		else {
+			// Use a coherent station snapshot before falling back to raw diagnostics.
+			var cell = servingCell(s);
+			var rawId = t99Radio.cell_id != null ? t99Radio.cell_id : loc.id;
+			radioRows.push(
+				row(_('Диапазон LTE'), bandName(ca.radio.band)),
+				row(_('EARFCN'), measurement(ca.radio.earfcn)),
+				row(_('Ширина канала'), measurement(ca.radio.bandwidth_mhz, 'MHz')),
+				row(_('Агрегация LTE'), ca.summary),
+				row(_('Дополнительные несущие · QMI'), ca.states),
+				row(_('Список несущих · AT^CA_INFO?'), ca.at),
+				row(_('Идентификатор соты'), measurement(cell ? cell.id : rawId)),
+				row(_('TAC'), measurement(cell ? cell.area : t99Radio.tac)),
+				row(_('Мощность передачи'), measurement(t99Radio.tx_power_dbm, 'dBm')),
+				row(_('RSRP по антеннам'), antennaSignal(t99Radio.antenna_rsrp_dbm))
+			);
+		}
 	}
 	else if (isDW) {
 		radioRows.push(
@@ -926,6 +933,13 @@ function trafficRate(previous, current) {
 	return { rx_mbps: Number(rx) * 8 / elapsed / 1000, tx_mbps: Number(tx) * 8 / elapsed / 1000 };
 }
 
+function trafficSpeed(mbps) {
+	if (!Number.isFinite(mbps) || mbps < 0) return '-';
+	if (mbps === 0 || mbps >= 1) return measurement(mbps, _('Мбит/с'));
+	if (mbps >= 0.001) return measurement(mbps * 1000, _('кбит/с'));
+	return measurement(mbps * 1000000, _('бит/с'));
+}
+
 function renderTraffic(data, rate, confirmTime) {
 	data = record(data);
 	var labels = [ _('Период'), _('Принято'), _('Передано'), _('Всего') ];
@@ -940,8 +954,8 @@ function renderTraffic(data, rate, confirmTime) {
 		}));
 	});
 	return E('div', {}, [
-		grid([ card(_('Скорость приёма'), measurement(rate && rate.rx_mbps, _('Мбит/с'))),
-			card(_('Скорость передачи'), measurement(rate && rate.tx_mbps, _('Мбит/с'))),
+		grid([ card(_('Скорость приёма'), trafficSpeed(rate && rate.rx_mbps)),
+			card(_('Скорость передачи'), trafficSpeed(rate && rate.tx_mbps)),
 			card(_('Принято интерфейсом'), gigabytes(record(data.live).rx_bytes), _('С момента создания интерфейса')),
 			card(_('Передано интерфейсом'), gigabytes(record(data.live).tx_bytes), _('С момента создания интерфейса')) ]),
 		E('table', { 'class': 'table' }, [ E('tr', { 'class': 'tr table-titles' },

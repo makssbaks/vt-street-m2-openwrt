@@ -20,7 +20,7 @@
 
 	// LuCI versions view resources from the query string of luci.js.
 	// Separate releases even on images with reproducible package timestamps.
-	include('header', { pkgs_update_time: (pkgs_update_time ?? 0) + '-vt28-' + (run ?? 0) });
+	include('header', { pkgs_update_time: (pkgs_update_time ?? 0) + '-vt29-' + (run ?? 0) });
 -%}
 <style>
 	.vt-head{margin-bottom:.85rem}
@@ -34,7 +34,7 @@
 	@media(max-width:650px){.vt-head .vt-tabs{grid-template-columns:repeat(3,minmax(0,1fr))}}
 </style>
 <div class="vt-head">
-	<h2>VT Modem <small>r28{% if (run): %} · №{{ run }}{% endif %}</small></h2>
+	<h2>VT Modem <small>r29{% if (run): %} · №{{ run }}{% endif %}</small></h2>
 	<nav class="vt-tabs" aria-label="Разделы VT Modem">
 		{% for (let page in pages): %}
 		<a href="{{ dispatcher.build_url('admin', 'vtmodem', page[0]) }}" target="_self"{% if (page[0] == current): %} aria-current="page"{% endif %}>{{ page[1] }}</a>

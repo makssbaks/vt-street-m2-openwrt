@@ -142,6 +142,7 @@ var gsmBasic = "@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#
 var gsmExt = "\f^{}\\[~]|€";
 
 function smsEstimate(value) {
+	if (!value.length) return { encoding: 'GSM-7', segments: 0, units: 0 };
 	var gsm = true, septets = 0, widths = [];
 	for (var ch of value) {
 		if (gsmBasic.indexOf(ch) >= 0) {

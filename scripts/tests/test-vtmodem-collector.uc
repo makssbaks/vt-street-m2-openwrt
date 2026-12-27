@@ -204,6 +204,34 @@ assert(ca.band == 3 && ca.secondary == null, 'No activation data does not mean i
 ca = radio_slot(registered, pcc + scc, cphy);
 apply_sample(ca_cache, serving, { ok: true, output: replace(registered, "'20'", "'99'") }, ca_ticks, 100);
 assert(ca_cache.status.qmi_radio.secondary == null, 'An operator change invalidates the previous CA sample');
+
+// CPHY and serving-system can be due in either order. The same PLMN,
+// channel and PCI are not sufficient to carry activation across a handover.
+function update_cell(name, output) {
+	let spec = filter(qs, q => q.name == name)[0];
+	ca_ticks++;
+	apply_sample(ca_cache, spec, { ok: output != null, output }, ca_ticks, 100);
+	return ca_cache.status.qmi_radio.secondary;
+}
+let moved = replace(dual, '118667785', '118667786');
+for (let next in [ moved, replace(dual, '1446', '1447'), registered, null ]) {
+	radio_slot(dual, pcc + scc, cphy);
+	assert(update_cell('serving', dual)[0].state == 'activated', 'Same cell retains its CPHY result');
+	assert(update_cell('serving', next) == null, 'New cell, changed TAC or lost identity invalidates CA');
+	assert(update_cell('serving', dual) == null, 'NAS alone cannot restore an earlier CPHY result');
+}
+ca = radio_slot(moved, pcc + scc, cphy);
+assert(ca.secondary[0].state == 'activated', 'CPHY after a handover can confirm CA again');
+let location4 = "Intrafrequency LTE Info\n Global Cell ID: '118667785'\n EUTRA Absolute RF Channel Number: '1275'\n Serving Cell ID: '213'";
+let debug4 = "RAT: LTE\nlte_cell_id: 118667785\nlte_tac: 1446";
+for (let pair in [ ['location', location4], ['t99_radio', debug4] ]) {
+	update_cell(pair[0], pair[1]);
+	radio_slot(registered, pcc + scc, cphy);
+	assert(update_cell('serving', registered)[0].state == 'activated', 'Optional NAS IDs may be absent on both reads');
+	assert(update_cell(pair[0], replace(pair[1], '118667785', '118667786')) == null,
+		'Location or AT handover invalidates CA even without IDs from serving-system');
+}
+
 radio_slot(registered, pcc + replace(scc, "'activated'", "'invalid'"), cphy);
 assert(ca_cache.sources.qmi_radio.error == 'unrecognized_reply', 'Unrecognized state is never active');
 let rf_text = readfile('scripts/tests/fixtures/t99-radio.txt');

@@ -72,8 +72,20 @@ assert.equal(bitrate('10', '10', 2000), 0);
 	assert.equal(reads, 3);
 	doc.hidden = false;
 	listener();
+	current = { ...first, live: { ifindex: 5, rx_bytes: '0', tx_bytes: '0' } };
 	await poller();
 	assert.match(content(), /Ожидание второго замера/);
+	// A new interface clears the old peaks. Small nonzero rates must be
+	// visible in both the current sample and its corresponding peak.
+	current = { ...next, live: { ifindex: 5, rx_bytes: '1250', tx_bytes: '1' } };
+	await poller();
+	for (const rate of ['5,0 кбит/с', '4,0 бит/с'])
+		assert.equal(content().split(rate).length - 1, 2, rate);
+	current = { ...current, monotonic_ms: 14000 };
+	await poller();
+	assert.equal(content().split('0,0 Мбит/с').length - 1, 2);
+	for (const rate of ['5,0 кбит/с', '4,0 бит/с'])
+		assert.ok(content().includes(rate), rate);
 	root.isConnected = false;
 	sync();
 	assert.equal(poller, null);

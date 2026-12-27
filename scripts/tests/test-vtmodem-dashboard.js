@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../../package/vtmodem/files/www/luci-static/resources/view/vtmodem/status.js'), 'utf8');
 const helper = new Function('rpc', '_', source.slice(0, source.lastIndexOf('\nreturn view.extend(')) +
- '\nreturn { byteString, subtractBytes, gigabytes, trafficRate, alignmentSample, pushAlignment, alignmentSnapshot, readSnapshots, telemetryMessage };')(
+ '\nreturn { byteString, subtractBytes, gigabytes, trafficRate, trafficSpeed, alignmentSample, pushAlignment, alignmentSnapshot, readSnapshots, telemetryMessage };')(
  { declare: () => () => Promise.resolve({}) }, value => value);
 
 assert.equal(helper.gigabytes('1000000000'), '1.000 ГБ');
@@ -21,6 +21,9 @@ assert.equal(helper.subtractBytes('100', '100'), '0');
 const first = { interface: 'wwan0', live: { rx_bytes: '18446744073700000000', tx_bytes: '9007199254740990', boot_id: 'a', ifindex: 4, monotonic_ms: 10000 } };
 const second = { interface: 'wwan0', live: { rx_bytes: '18446744073701000000', tx_bytes: '9007199255740990', boot_id: 'a', ifindex: 4, monotonic_ms: 15000 } };
 assert.deepEqual(helper.trafficRate(first, second), { rx_mbps: 1.6, tx_mbps: 1.6 });
+for (const [speed, label] of [[null, '-'], [-1, '-'], [0, '0 Мбит/с'], [0.000004, '4 бит/с'],
+ [0.001, '1 кбит/с'], [0.015, '15 кбит/с'], [1, '1 Мбит/с'], [1.6, '1.6 Мбит/с']])
+ assert.equal(helper.trafficSpeed(speed), label);
 for (const change of [ { ifindex: 5 }, { boot_id: 'b' }, { monotonic_ms: 10000 }, { monotonic_ms: 45000 }, { rx_bytes: '0' }, { tx_bytes: '0' } ])
  assert.equal(helper.trafficRate(first, { ...second, live: { ...second.live, ...change } }), null);
 assert.equal(helper.trafficRate(first, { ...second, interface: 'wwan1' }), null);

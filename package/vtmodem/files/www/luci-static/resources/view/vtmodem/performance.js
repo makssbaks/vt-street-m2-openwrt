@@ -52,19 +52,26 @@ function value(n, unit) {
 	return Number.isFinite(n) ? n.toFixed(1).replace('.', ',') + ' ' + unit : '—';
 }
 
+function formatRate(mbps) {
+	if (!Number.isFinite(mbps) || mbps < 0) return '—';
+	if (mbps === 0 || mbps >= 1) return value(mbps, _('Мбит/с'));
+	if (mbps >= 0.001) return value(mbps * 1000, _('кбит/с'));
+	return value(mbps * 1000000, _('бит/с'));
+}
+
 function offloadName(option) {
 	if (option === 'default') return _('по умолчанию выключено');
 	return option === 'on' ? _('включено') : option === 'off' ? _('выключено') : _('нет данных');
 }
 
 function panel(sample, data, peaks) {
-	var settings = sample.offload || {}, mb = _('Мбит/с');
+	var settings = sample.offload || {};
 	var cards = ['rx', 'tx'].map(function(key) {
 		var peak = peaks[key];
 		return E('div', { 'style': 'flex:1 1 13rem;padding:1rem;border:1px solid #8885;border-radius:10px' }, [
 			E('div', {}, [key === 'rx' ? _('Приём · RX') : _('Передача · TX')]),
-			E('strong', { 'style': 'font-size:1.55rem' }, [value(data && data[key], mb)]),
-			E('div', {}, [ _('Пик'), ' ', value(peak && peak.rate, mb), ' · CPU ', value(peak && peak.busy, '%') ])
+			E('strong', { 'style': 'font-size:1.55rem' }, [formatRate(data && data[key])]),
+			E('div', {}, [ _('Пик'), ' ', formatRate(peak && peak.rate), ' · CPU ', value(peak && peak.busy, '%') ])
 		]);
 	});
 	var rows = Object.keys(data && data.cpus || {}).map(function(id) {

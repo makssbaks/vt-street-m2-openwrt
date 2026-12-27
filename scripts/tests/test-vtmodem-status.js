@@ -261,9 +261,11 @@ assert.equal(values(l860, 'Сведения о модеме')['MAC интерф�
 assert.equal(values(l860, 'Сведения о модеме')['Профили DNS'], 'existing DNS profile');
 assert.equal(Object.hasOwn(values(l860, 'Сведения о модеме'), 'Серверы DNS'), false);
 
-// Collapse only exact repeated whole operator phrases; preserve names that
-// merely contain repeated words or differ in spacing/case.
+// The T2 SIM service label is a known exception to whole-phrase de-duplication.
 for (const [ raw, expected ] of [
+	[ 't2 t2 Black', 't2 Black' ],
+	[ 'T2 Black', 'T2 Black' ],
+	[ 'Example Example Black', 'Example Example Black' ],
 	[ 'beeline beeline', 'beeline' ],
 	[ 'Test Mobile Test Mobile', 'Test Mobile' ],
 	[ 'beeline Beeline', 'beeline Beeline' ],
@@ -394,6 +396,15 @@ async function testStation() {
 	assert.equal((await open({location: null})).href, url4g);
 	assert.equal((await open({t99_radio: null})).href, url4g);
 	const nas = { ...registered.serving, id:118667785, area:1446 };
+	for (const source of [{ location:null, serving:nas }, { location:registered.location }]) {
+		const rows = lte({ ...registered, t99_radio:null, ...source });
+		assert.equal(rows['Идентификатор соты'], '118667785');
+		assert.equal(rows.TAC, '1446');
+	}
+	const expiredNAS = lte({ ...registered, serving:nas, t99_radio:null, location:null,
+		telemetry:{ stale:false, sources:{ serving:{ ...sample, age_seconds:30 } } } });
+	assert.equal(expiredNAS['Идентификатор соты'], '-');
+	assert.equal(expiredNAS.TAC, '-');
 	assert.equal((await open({serving:nas, location:null, t99_radio:null})).href, url4g);
 	assert.equal(await open({serving:{...nas, id:118667786}}), undefined);
 	const at = {serving:null, location:null, registration:'2,5', telemetry:{stale:false,

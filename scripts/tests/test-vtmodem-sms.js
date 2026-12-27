@@ -101,7 +101,7 @@ assert.equal(result[0].text, 'Обычное SMS');
 const estimate = vm.runInNewContext(source.slice(source.indexOf('var gsmBasic'),
 	source.indexOf('function notice(')) + '; smsEstimate');
 for (const [body, encoding, segments, units] of [
-	['', 'GSM-7', 1, 0], ['a'.repeat(160), 'GSM-7', 1, 160],
+	['', 'GSM-7', 0, 0], ['a', 'GSM-7', 1, 1], ['a'.repeat(160), 'GSM-7', 1, 160],
 	['a'.repeat(161), 'GSM-7', 2, 161], ['^'.repeat(80), 'GSM-7', 1, 160],
 	['a'.repeat(152) + '^'.repeat(77), 'GSM-7', 3, 306],
 	['я'.repeat(70), 'UCS-2', 1, 70], ['я'.repeat(71), 'UCS-2', 2, 71],
