@@ -1,0 +1,62 @@
+#!/bin/sh
+# Executed by the singleton collector only, with a hard outer deadline.
+set -eu
+export LC_ALL=C
+D=/dev/cdc-wdm0
+A=/dev/t99w175-at
+fail() { echo "$1"; exit 1; }
+exec 6>>/tmp/vtmodem-radio.lock
+flock -n 6 || fail BUSY
+mkdir -p /tmp/run/vtmodem-connection
+exec 5>>/tmp/run/vtmodem-connection/lock
+flock -n 5 || fail BUSY
+configured=$(uci -q get network.modem.proto) || fail PROTOCOL
+[ "$configured" = t99w175qmi ] || fail PROTOCOL
+model=$(vt-at -t 3000 "$A" 'AT+CGMM') || fail MODEL
+[ "$model" = T99W175 ] || fail MODEL
+usb=$(cat /tmp/t99w175-hotplug.ready)
+case "$usb" in ''|*[!0-9.-]*) fail USB;; esac
+dev=/sys/bus/usb/devices/$usb/devnum
+old=$(cat "$dev") || fail DEVICE_CHANGED
+case "$old" in ''|*[!0-9]*) fail DEVICE_CHANGED;; esac
+[ "$usb:$old" = "$2" ] || fail DEVICE_CHANGED
+offline() {
+	# A connection can still be starting with up=false. Read one live
+	# snapshot and reject a failed command even if it printed partial data.
+	local attached status proto up pending current
+	attached=$(vt-at -t 3000 "$A" 'AT+CGATT?') || fail ATTACHED_OR_UNKNOWN
+	[ "$attached" = '+CGATT: 0' ] || fail ATTACHED_OR_UNKNOWN
+	status=$(ifstatus modem) || fail CONNECTED_OR_UNKNOWN
+	proto=$(jsonfilter -s "$status" -e '@.proto') || fail CONNECTED_OR_UNKNOWN
+	up=$(jsonfilter -s "$status" -e '@.up') || fail CONNECTED_OR_UNKNOWN
+	pending=$(jsonfilter -s "$status" -e '@.pending') || fail CONNECTED_OR_UNKNOWN
+	[ "$proto:$up:$pending" = t99w175qmi:false:false ] || fail CONNECTED_OR_UNKNOWN
+	current=$(cat "$dev") || fail DEVICE_CHANGED
+	[ "$current" = "$old" ] || fail DEVICE_CHANGED
+}
+offline
+case "$1" in
+	scan) exec timeout -s INT 115 qmicli -d "$D" -p --nas-network-scan ;;
+	recover)
+		reason=$(timeout -s INT 8 qmicli -d "$D" -p --nas-get-serving-system 2>&1) && fail NAS_OK
+		case "$reason" in *ClientIdsExhausted*) ;; *) fail OTHER_ERROR;; esac
+		last=/tmp/run/vtmodem/reset.stamp
+		now=$(cut -d. -f1 /proc/uptime)
+		[ ! -s "$last" ] || [ $((now-$(cat "$last"))) -ge 1800 ] || fail COOLDOWN
+		offline
+		echo "$now" >"$last"
+		vt-at -t 3000 "$A" 'AT+CFUN=1,1' >/dev/null || true
+		i=0
+		while [ "$i" -lt 24 ]; do
+			sleep 3
+			i=$((i+1))
+			new=$(cat "$dev" 2>/dev/null || true)
+			[ -n "$new" ] && [ "$new" != "$old" ] && [ -c "$D" ] || continue
+			[ "$(vt-at -t 1500 "$A" 'AT+CGMM')" = T99W175 ] || continue
+			timeout -s INT 8 qmicli -d "$D" -p --nas-get-serving-system >/dev/null || fail NAS_FAILED
+			echo NAS_OK_AFTER_RESET
+			exit 0
+		done
+		fail RESET_UNCONFIRMED ;;
+	*) fail INVALID ;;
+esac

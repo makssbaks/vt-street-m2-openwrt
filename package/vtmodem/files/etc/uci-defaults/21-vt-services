@@ -1,0 +1,6 @@
+#!/bin/sh
+# Only VT traffic owns vnstatd. Leave saved network and SMS settings untouched.
+if [ -x /etc/init.d/vnstat ]; then
+	/etc/init.d/vnstat disable || exit 1
+fi
+exit 0

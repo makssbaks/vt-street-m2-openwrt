@@ -10,7 +10,11 @@ const helpers = new Function('rpc', '_', source.slice(0, source.lastIndexOf('\nr
 	'\nreturn { createRefreshController, bindRefreshLifecycle, validStatus };')(
 	{ declare: options => { declarations.push(options); return () => Promise.resolve({ present: true }); } },
 	value => value);
-assert.deepEqual(declarations, [ { object: 'vtmodem', method: 'status', expect: {}, reject: true } ]);
+assert.deepEqual(declarations, [
+ { object: 'vtmodem', method: 'status', expect: {}, reject: true },
+ { object: 'vtmodem', method: 'traffic_status', expect: {}, reject: true },
+ { object: 'vtmodem', method: 'traffic_confirm_time', params: [ 'timestamp' ], expect: {}, reject: true }
+]);
 
 function deferred() {
 	let resolve, reject;
@@ -281,10 +285,10 @@ async function viewTests() {
 	const time = clock(), doc = eventTarget(), pageWindow = eventTarget(), Observer = observerType(), queries = [];
 	doc.hidden = false; doc.documentElement = {};
 	pageWindow.setTimeout = time.setTimer; pageWindow.clearTimeout = time.clearTimer;
-	const page = new Function('view', 'rpc', '_', 'E', 'document', 'window', 'MutationObserver', source)(
+	const page = new Function('view', 'rpc', '_', 'E', 'document', 'window', 'MutationObserver', 'connection', 'vtNav', source)(
 		{ extend: value => value },
-		{ declare: () => () => { const query = deferred(); queries.push(query); return query.promise; } },
-		value => value, element, doc, pageWindow, Observer);
+		{ declare: options => options.method === 'traffic_status' ? () => Promise.resolve({ ok: true }) : () => { const query = deferred(); queries.push(query); return query.promise; } },
+		value => value, element, doc, pageWindow, Observer, { create: () => ({ node: element('div'), update: () => {}, stop: () => {}, suspend: () => {}, resume: () => {} }) }, { header: id => element('h2', {}, [id]) });
 	let loaded = page.load(); await flush();
 	queries[0].reject(new Error('first RPC failed'));
 	const initial = await loaded;
@@ -299,7 +303,7 @@ async function viewTests() {
 	let done = button.attrs.click(); await flush();
 	queries[1].resolve({ present: true, model: 'T99 test fixture' }); await done;
 	assert.match(root.textContent, /T99 test fixture/);
-	assert.match(root.textContent, /Последнее успешное обновление/);
+	assert.match(root.textContent, /Обновлено в/);
 	assert.doesNotMatch(root.textContent, /Не удалось обновить данные/);
 	done = button.attrs.click(); await flush();
 	assert.equal(button.disabled, true);

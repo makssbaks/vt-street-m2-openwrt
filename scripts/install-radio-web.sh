@@ -2,6 +2,14 @@
 # Install the radio page and RPC helper; never change modem/network settings.
 set -eu
 cd "$(dirname "$0")/.."
+# Only the standalone radio view from b7869e7e6b9a. A new
+# SHA256SUMS does not make a template-dependent page a compatible hotfix.
+page=package/vtmodem/files/www/luci-static/resources/view/vtmodem/radio.js
+if [ -e /usr/share/ucode/luci/template/vtmodem.ut ] ||
+   [ "$(sha256sum "$page" | cut -d ' ' -f 1)" != ed0aa445b85321437135ac1f1798e3051302968d91ee98928cdac43528c5a0b1 ]; then
+	echo 'STOP: incompatible standalone radio page. Install the complete matching VT Modem package.' >&2
+	exit 1
+fi
 test "$(cat /tmp/sysinfo/board_name)" = 'vertell,vt-mt7621d'
 test "$(uci -q get network.modem.proto)" = 't99w175qmi'
 command -v ucode >/dev/null

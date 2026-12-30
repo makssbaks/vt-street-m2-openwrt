@@ -31,19 +31,24 @@ ModemExpert. The current integration candidate includes:
 - Multipart SMS display, send and delete controls.
 - T99 mode, LTE bands, search priority and cell-lock controls with explicit
   confirmation and readback.
+- Release 19 source changes: transactional QMI lifecycle, bounded AT/SMS,
+  asynchronous SMS jobs, shared cached telemetry, persistent traffic totals in
+  decimal GB, current rates and antenna-alignment graphs/comparisons.
 
-The test router runs build49 plus the verified web updates. T99 Status readings
-and automatic refresh, long Cyrillic SMS receive/send/delete, and Radio settings
-read/no-op apply have been confirmed on the router. Actual radio setting changes
-remain hardware-unverified in this candidate; L860 has rendering fixtures but
-was not retested during this T99 web integration.
+## VT Modem release 27
 
-The next full firmware build has not been launched. The CI configuration retains
-OpenWrt commit `6c40bc0bb0e78c67a1f7d8e6d4b048e78951b932` and adds web/backend
-fixtures using the host ucode runtime from that pinned source. The final
-sysupgrade root is checked for the expected VT Modem source files and executable
-helpers, in addition to the kernel limit and NAND upgrade routing checks.
+[Руководство по переходу со сборки №66](docs/vtmodem-r27.md) covers archive
+preservation **before** upgrading, serving cell lookup, CA indicators, Telegram
+consent and retention, eSIM detection and CPU measurements.
 
-See [the integration record](docs/web-integration-20260913.md) for verified scope,
-build gates and the remaining image review. Existing feed updates still follow
-their configured branches; pinning OpenWrt alone does not pin those feed heads.
+The VT Modem menu now replaces the second modem UI. The release keeps
+t99w175qmi and the full libqmi/LPAC stack. The T99 collector distinguishes
+QMI-reported SCell activation from the AT carrier list. Only an explicit
+opt-in starts the independent Telegram service. Earlier hardware reports
+refer to older images. A passing build alone cannot verify radio performance
+or message delivery on a physical T99W175.
+
+See [build validation](docs/build-validation.md) for the image checks,
+[the integration record](docs/web-integration-20260913.md) for historical
+device results and [retired historical hotfixes](docs/historical-hotfixes.md)
+for compatibility limits.

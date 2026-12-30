@@ -5,7 +5,7 @@ import { parse_temperature, parse_ca, parse_cells } from '../../package/vtmodem/
 
 // Exercise the actual RPC boundary validators without starting rpcd or any
 // modem commands. The fixed helper process remains outside this pure test.
-let source = readfile('package/vtmodem/files/usr/share/rpcd/ucode/vtmodem');
+let source = readfile('package/vtmodem/files/usr/share/vtmodem/telemetry-cache.uc');
 let begin = index(source, 'function telemetry_number(');
 let end = index(source, 'function find_usb(');
 assert(begin >= 0 && end > begin, 'Locate the actual RPC telemetry boundary');
@@ -93,18 +93,31 @@ for (let input in [ null, '', '[]', 'null', '{broken' ]) {
 decoded = boundary.decode(sprintf('%s%8193s', '{"qmi_signal":{"rssi_dbm":-71}}', ''));
 assert(decoded.qmi_signal === null && decoded.t99_radio === null, '8192 byte envelope cap remains enforced');
 
-// Check the real common-status dispatch with inert command stubs: T99 uses
-// the isolated UIM result while the existing L860 AT lookup remains intact.
-begin = index(source, 'function common_status(');
-end = index(source, 'function sms_call(');
-assert(begin >= 0 && end > begin, 'Locate common-status dispatch');
-let common = loadstring(
-	'let calls = []; function value(dev, cmd, prefix) { push(calls, cmd); return ""; } function lines() { return []; }\n' +
-	substr(source, begin, end - begin) +
-	'\nreturn { call: common_status, calls: calls };', { raw_mode: true })();
-let status = common.call({ type: 't99w175', at_port: '/dev/test', data_interface: '' });
-assert(status.iccid === '' && index(common.calls, 'AT+CCID') < 0, 'T99 common status skips obsolete AT+CCID');
-common.call({ type: 'fibocom-l860', at_port: '/dev/test', data_interface: '' });
-assert(index(common.calls, 'AT+CCID') >= 0, 'L860 still uses its existing AT+CCID path');
+// Test the exact RPC argument projection and quoting with a fake launcher.
+// No shell, modem operation or connection action runs here.
+let rpc_source = readfile('package/vtmodem/files/usr/share/rpcd/ucode/vtmodem');
+let start = index(rpc_source, 'function shellquote('), stop = index(rpc_source, 'const methods = {');
+assert(start >= 0 && stop > start);
+let rpc = loadstring(
+	'let calls = []; function popen(cmd) { push(calls, cmd); return {read:()=>"{\\"ok\\":true}",close:()=>0}; }\n' +
+	substr(rpc_source, start, stop - start) +
+	'\nreturn { calls, radio: radio_call, connection: connection_call, quote: shellquote };', { raw_mode:true })();
+let m = { type:'t99w175', at_port:'/dev/t99w175-at' };
+let radio = { action:'mode', value:'1,2', expected:'{}', confirm:true };
+let link = { action:'connect', expected:'{}', request_id:'0123456789abcdef0123456789abcdef', confirm:true };
+let escaped = replace(sprintf('%4096s', ''), ' ', '"');
+for (let args in [null, [], { ...radio, value:'1,2\x00x' }, { ...radio, value:'1,2\n3' },
+	{...radio, value:'AT'}, {...radio, value:sprintf('%0257d', 1)}, {...radio, expected:escaped+escaped},
+	{...radio, action:'unlock'}])
+	assert(!rpc.radio(m, args).ok, 'Malformed radio argument cannot reach the worker');
+assert(!rpc.radio({...m, at_port:'/dev/ttyUSB2'}, radio).ok, 'Only the verified alias reaches the worker');
+for (let args in [null, [], {...link, expected:escaped}, {...link, request_id:link.request_id+'\x00x'}])
+	assert(!rpc.connection(args).ok, 'Malformed session argument cannot reach the worker');
+assert(!length(rpc.calls));
+assert(rpc.quote("a'b'c") == "'a'\\''b'\\''c'", 'Every single quote is escaped');
+assert(rpc.radio(m, {...radio, extra:'IGNORE'}).ok && rpc.radio(m, {...radio, action:'unlock', value:''}).ok);
+assert(rpc.connection({...link, extra:'IGNORE'}).ok);
+assert(rpc.connection({action:'status', expected:'IGNORE'}).ok && length(rpc.calls) == 4);
+for (let cmd in rpc.calls) assert(index(cmd, 'IGNORE') < 0, 'Unused fields must not reach process arguments');
 
 print('T99_RPC_TESTS_OK\n');

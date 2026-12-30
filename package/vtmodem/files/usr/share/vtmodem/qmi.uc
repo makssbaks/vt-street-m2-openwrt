@@ -47,9 +47,11 @@ function parse_signal(out) {
 		}
 		if (!lte)
 			continue;
-		let m = match(line, /^(RSSI|RSRP|RSRQ|SNR): '(-?[0-9]+(\.[0-9]+)?) (dBm|dB)'$/);
-		if (!m)
-			continue;
+		let m = match(line, /^(RSSI|RSRP|RSRQ|SNR):[ \t]*'(-?[0-9]+(\.[0-9]+)?)[ \t]+(dBm|dB)'$/);
+		if (!m) continue;
+		// Out-of-range placeholders are missing data. 0 dB SNR is valid.
+		let v = +m[2];
+		if (m[4] == 'dBm' ? (v <= -200 || v >= 0) : (v <= -100 || v >= 100)) continue;
 		if (m[1] == 'RSSI' && m[4] == 'dBm')
 			s.rssi_dbm = +m[2];
 		else if (m[1] == 'RSRP' && m[4] == 'dBm')
