@@ -128,22 +128,46 @@ qmi_prepare_raw_ip() {
 	ip link set dev "$ifname" up >/dev/null 2>&1
 }
 
+# One complete reply only. Neither an unparseable status, an omitted
+# field nor a failed NAS request is positive evidence of loss.
+qmi_registration() {
+	local reply
+	reply="$(qmi_call -d "$1" -p --nas-get-serving-system 2>/dev/null)" || return 1
+	printf '%s\n' "$reply" | awk -F"'" '
+		/^[[:space:]]*Registration state:/ { nr++; reg=$2; if (NF!=3 || $3!~/^[[:space:]]*$/) bad=1 }
+		/^[[:space:]]*PS:/ { np++; ps=$2; if (NF!=3 || $3!~/^[[:space:]]*$/) bad=1 }
+		END {
+			if (bad || nr!=1 || np>1) exit 1
+			# Some firmware omits the optional PS field on registration.
+			if (reg=="registered" && ps!="detached") print "registered"
+			else if (ps=="detached" && (reg=="registration-denied" ||
+				 reg=="not-registered" || reg=="not-registered-searching")) print "lost"
+			else exit 1
+		}'
+}
+
 qmi_wait_registered() {
-	local device="$1" deadline state remaining QMI_TIMEOUT reply
+	local device="$1" deadline state remaining QMI_TIMEOUT pause
 	deadline=$(($(qmi_now) + $2))
 	while :; do
 		remaining=$((deadline - $(qmi_now)))
 		[ "$remaining" -gt 0 ] || return 1
 		QMI_TIMEOUT="$remaining"
 		[ "$QMI_TIMEOUT" -le 8 ] || QMI_TIMEOUT=8
-		if reply="$(qmi_call -d "$device" -p --nas-get-serving-system 2>/dev/null)"; then
-			state="$(printf '%s\n' "$reply" | awk -F"'" '/Registration state:/ { print $2; exit }')"
-			if [ "$state" = registered ] && ! printf '%s\n' "$reply" | grep -q "PS: 'detached'"; then
-				qmi_owned; return $?
-			fi
-		fi
+		state="$(qmi_registration "$device")" || state=
 		qmi_owned || return 1
-		sleep 1
+		[ "$state" != registered ] || return 0
+		# Reduce NAS client churn during a confirmed outage. Preserve the
+		# caller's original deadline and allow Stop to interrupt the wait.
+		remaining=$((deadline - $(qmi_now)))
+		[ "$remaining" -gt 0 ] || return 1
+		pause=1
+		if [ "$state" = lost ] && [ "$remaining" -gt 1 ]; then
+			# Keep a final opportunity to observe recovery before the deadline.
+			pause=$((remaining-1))
+			[ "$pause" -le 5 ] || pause=5
+		fi
+		sleep "$pause" 9>&- & wait $! || return 1
 	done
 }
 
@@ -241,15 +265,61 @@ qmi_monitor_probe() {
 	qmi_packet_state "$device" "$2"
 }
 
+# Only this profile has the tested AT alias and CGATT response. Never
+# match an unrelated AT port by tty number or the same product on another USB.
+qmi_t99_monitor() {
+	local path root
+	[ "$interface" = modem ] && [ "$device" = /dev/cdc-wdm0 ] && [ "$ifname" = wwan0 ] || return 1
+	path="$(readlink -f /sys/class/usbmisc/cdc-wdm0/device)" || return 1
+	root="${path%/*}"
+	[ "$(readlink -f /sys/class/net/wwan0/device)" = "$path" ] &&
+		[ "$(cat "$root/idVendor" 2>/dev/null):$(cat "$root/idProduct" 2>/dev/null)" = 05c6:9025 ]
+}
+
+# A WDS handle can remain connected after registration is denied. Corroborate
+# using live NAS, not the web cache. Each probe owns fd 9 only in its subshell.
+qmi_nas_loss() (
+	local family="$1" cid="$2" confirm="$3" QMI_TIMEOUT=4
+	local root tty path answer now last stamp="$QMI_ROOT/$interface/nas-loss"
+	exec 9>>"$QMI_ROOT/$interface/lock" || return 1
+	flock -w 1 9 || return 1
+	qmi_owned && [ "$(cat "$QMI_ROOT/$interface/current" 2>/dev/null)" = "$QMI_STATE" ] || return 1
+	[ "$(cat "$QMI_STATE/cid_$family" 2>/dev/null)" = "$cid" ] || return 1
+	[ "$(qmi_registration "$device")" = lost ] || return 1
+	qmi_owned || return 1
+	[ "$confirm" = 1 ] || return 0
+
+	# Require independent AT confirmation after a sustained loss. A busy
+	# port, URC mixed with the reply, missing alias or mismatched USB vetoes it.
+	now="$(qmi_now)" || return 1
+	if [ -f "$stamp" ]; then
+		read -r last <"$stamp" || return 1
+		case "$last" in ''|*[!0-9]*) return 1 ;; esac
+		[ "$((now-last))" -ge 300 ] || return 1
+	fi
+	path="$(readlink -f /sys/class/usbmisc/cdc-wdm0/device)" || return 1
+	root="${path%/*}"
+	tty="$(readlink -f /dev/t99w175-at)" || return 1
+	path="$(readlink -f "/sys/class/tty/${tty##*/}/device")" || return 1
+	case "$path" in "$root"/*) ;; *) return 1 ;; esac
+	answer="$(vt-at -t 2000 /dev/t99w175-at 'AT+CGATT?' 2>/dev/null)" || return 1
+	[ "$answer" = '+CGATT: 0' ] || return 1
+	qmi_owned && [ "$(cat "$QMI_ROOT/$interface/current" 2>/dev/null)" = "$QMI_STATE" ] || return 1
+	[ "$(cat "$QMI_STATE/cid_$family" 2>/dev/null)" = "$cid" ] || return 1
+	printf '%s\n' "$now" >"$stamp.new" && mv "$stamp.new" "$stamp"
+)
+
 qmi_monitor() {
 	local interface="$1" QMI_STATE="$2" device ifname cid family status unknown=0 failed
+	local guard=0 next=2 seen=0 first=0 previous=0 now confirm active bearer last_bearer
 	device="$(cat "$QMI_STATE/device" 2>/dev/null)"
 	ifname="$(cat "$QMI_STATE/ifname" 2>/dev/null)"
 	trap 'exit 0' INT TERM
+	qmi_t99_monitor && guard=1
 	while qmi_owned; do
 		sleep 15 & wait $! || return 0
 		qmi_owned || break
-		failed=0
+		failed=0 active= bearer=
 		for family in 4 6; do
 			cid="$(cat "$QMI_STATE/cid_$family" 2>/dev/null)"
 			[ -n "$cid" ] || continue
@@ -263,7 +333,7 @@ qmi_monitor() {
 				qmi_owned || break 2
 			fi
 			case "$status" in
-				connected) ;;
+				connected) active="$family"; bearer="$bearer:$family:$cid" ;;
 				disconnected) logger -t t99w175-qmi "WDS disconnected on $ifname (IPv$family)"; return 1 ;;
 				*) failed=1 ;;
 			esac
@@ -272,6 +342,31 @@ qmi_monitor() {
 		# Query errors alone do not prove session loss; report them without
 		# resetting a working session or relying on filtered Internet pings.
 		[ "$unknown" -ne 3 ] || logger -t t99w175-qmi 'WDS status unavailable; preserving session'
+		[ "$guard" = 1 ] || continue
+		# Once every two WDS ticks when healthy, every tick on suspected
+		# loss. Never combine evidence across CIDs, query errors or long gaps.
+		if [ "$failed" != 0 ] || [ -z "$active" ] || [ "$bearer" != "$last_bearer" ]; then
+			seen=0 next=2 last_bearer="$bearer"
+		fi
+		[ "$failed" = 0 ] && [ -n "$active" ] || continue
+		next=$((next-1))
+		[ "$next" -le 0 ] || continue
+		now="$(qmi_now)" || { seen=0; continue; }
+		[ "$((now-previous))" -le 35 ] || seen=0
+		previous="$now" confirm=0
+		[ "$seen" -ge 4 ] && [ "$((now-first))" -ge 60 ] && confirm=1
+		cid="${bearer##*:}"
+		if ! qmi_nas_loss "$active" "$cid" "$confirm"; then
+			seen=0 next=2
+			continue
+		fi
+		[ "$seen" -ne 0 ] || first="$now"
+		seen=$((seen+1)) next=1
+		if [ "$confirm" = 1 ]; then
+			qmi_owned || break
+			logger -t t99w175-qmi 'WDS connected but NAS and AT confirm sustained loss of registration; returning to netifd'
+			return 1
+		fi
 	done
 	logger -t t99w175-qmi 'USB generation changed or session cancelled'
 	# Exiting the netifd-owned process causes teardown/retry. Netifd decides

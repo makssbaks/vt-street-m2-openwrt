@@ -1,8 +1,8 @@
 'use strict';
 
-import { access, basename, dirname, glob, readfile, open, writefile, rename, chmod } from 'fs';
+import { access, realpath, stat, basename, dirname, glob, readfile, open, writefile, rename, chmod } from 'fs';
 
-const CACHE_DIR = '/var/run/vtmodem';
+const CACHE_DIR = '/tmp/run/vtmodem';
 function monotonic_ms() {
 	let now = clock(true);
 	return now[0] * 1000 + int(now[1] / 1000000);
@@ -183,68 +183,70 @@ function decode_t99_status(out) {
 	return result;
 }
 
-function find_usb(vid_expected, pid_expected) {
+function find_usb() {
+	let devices = {};
 	for (let p in glob('/sys/bus/usb/devices/*/idVendor')) {
-		let d = dirname(p);
-		let vid = lc(trim(readfile(p) ?? ''));
-		let pid = lc(trim(readfile(`${d}/idProduct`) ?? ''));
-
-		if (vid == vid_expected && pid == pid_expected)
-			return basename(d);
+		let d = dirname(p), vid = lc(trim(readfile(p) ?? ''));
+		if (index(['05c6','413c','8087'], vid) < 0) continue;
+		let id = vid + ':' + lc(trim(readfile(d + '/idProduct') ?? ''));
+		// Ambiguous identical products must not share a single AT alias.
+		devices[id] = exists(devices, id) ? null : d;
 	}
-	return '';
+	return devices;
 }
-
-function find_l860_data_if() {
+function owned_path(root, link) {
+	let path = realpath(link);
+	return path && index(path, root + '/') == 0 ? path : null;
+}
+function serial_owner(root, alias, protocol) {
+	let tty = realpath(alias);
+	if (!tty || stat(tty)?.type != 'char' || !match(tty, /^\/dev\/tty(USB|ACM)[0-9]+$/)) return false;
+	let path = owned_path(root, '/sys/class/tty/' + basename(tty) + '/device');
+	return path && (!protocol || trim(readfile(dirname(path) + '/bInterfaceProtocol') ?? '') == protocol);
+}
+function find_l860_data_if(root) {
+	let fallback = '';
 	for (let p in glob('/sys/class/net/*/address')) {
-		if (lc(trim(readfile(p) ?? '')) == '00:00:11:12:13:14')
-			return basename(dirname(p));
+		if (!owned_path(root, dirname(p) + '/device')) continue;
+		if (lc(trim(readfile(p) ?? '')) == '00:00:11:12:13:14') return basename(dirname(p));
+		if (basename(dirname(p)) == 'wwan0') fallback = 'wwan0';
 	}
-	return access('/sys/class/net/wwan0') ? 'wwan0' : '';
+	return fallback;
 }
-
 function detect_modem() {
-	let usb = find_usb('8087', '095a');
-	if (length(usb) && access('/dev/ttyACM0')) {
-		return {
-			type: 'fibocom-l860',
-			usb_id: '8087:095a',
-			usb_device: usb,
-			generation: usb + ':' + trim(readfile('/sys/bus/usb/devices/' + usb + '/devnum') ?? ''),
-			at_port: '/dev/ttyACM0',
-			control_device: '',
-			data_interface: find_l860_data_if()
-		};
+	let devices = find_usb();
+	for (let profile in [
+		{ type: 'fibocom-l860', id: '8087:095a' },
+		{ type: 't99w175', id: '05c6:9025', port: '/dev/t99w175-at', protocol: '40' },
+		{ type: 'dell-dw5821e', id: '413c:81d7', port: '/dev/dw5821e-at' }
+	]) {
+		let d = devices[profile.id];
+		if (!d) continue;
+		let root = realpath(d), num = trim(readfile(d + '/devnum') ?? '');
+		if (!root || !match(num, /^[0-9]+$/)) continue;
+		let at = profile.port, control = '', data = '';
+		if (!at) {
+			// Preserve the known L860 port if it belongs to this device.
+			// Accept a renumbered ACM only when there is a single candidate.
+			let candidates = filter(glob('/dev/ttyACM*'), t => serial_owner(root, t));
+			at = index(candidates, '/dev/ttyACM0') >= 0 ? '/dev/ttyACM0' :
+				(length(candidates) == 1 ? candidates[0] : null);
+			if (!at) continue;
+			data = find_l860_data_if(root);
+		}
+		else {
+			if (!serial_owner(root, at, profile.protocol)) continue;
+			let qmi = owned_path(root, '/sys/class/usbmisc/cdc-wdm0/device');
+			if (qmi && stat('/dev/cdc-wdm0')?.type == 'char') {
+				control = '/dev/cdc-wdm0';
+				if (realpath('/sys/class/net/wwan0/device') === qmi) data = 'wwan0';
+			}
+		}
+		if (trim(readfile(d + '/devnum') ?? '') != num) continue;
+		return { type: profile.type, usb_id: profile.id, usb_device: basename(d),
+			generation: basename(d) + ':' + num, at_port: at,
+			control_device: control, data_interface: data };
 	}
-
-	usb = find_usb('05c6', '9025');
-	// USB numbering may change across boots. Wait for the protocol-40 alias
-	// from hotplug instead of sending telemetry or SMS to an arbitrary tty.
-	let t99_at = access('/dev/t99w175-at') ? '/dev/t99w175-at' : '';
-	if (length(usb) && length(t99_at)) {
-		return {
-			type: 't99w175',
-			usb_id: '05c6:9025',
-			usb_device: usb,
-			generation: usb + ':' + trim(readfile('/sys/bus/usb/devices/' + usb + '/devnum') ?? ''),
-			at_port: t99_at,
-			control_device: access('/dev/cdc-wdm0') ? '/dev/cdc-wdm0' : '',
-			data_interface: access('/sys/class/net/wwan0') ? 'wwan0' : ''
-		};
-	}
-
-	usb = find_usb('413c', '81d7');
-	let dw_at = access('/dev/dw5821e-at') ? '/dev/dw5821e-at' : '';
-	if (length(usb) && length(dw_at)) {
-		return {
-			type: 'dell-dw5821e', usb_id: '413c:81d7', usb_device: usb,
-			generation: usb + ':' + trim(readfile('/sys/bus/usb/devices/' + usb + '/devnum') ?? ''),
-			at_port: dw_at,
-			control_device: access('/dev/cdc-wdm0') ? '/dev/cdc-wdm0' : '',
-			data_interface: access('/sys/class/net/wwan0') ? 'wwan0' : ''
-		};
-	}
-
 	return null;
 }
 
@@ -263,8 +265,11 @@ function empty_status(m) {
 function cached_status_at(cache, m, now) {
 	let valid = type(cache) == 'object' && cache.generation == (m?.generation ?? '') &&
 		type(cache.status) == 'object' && type(cache.sources) == 'object' &&
+		cache.status.type === (m?.type ?? '') && cache.status.at_port === (m?.at_port ?? '') &&
+		cache.status.control_device === (m?.control_device ?? '') &&
+		cache.status.data_interface === (m?.data_interface ?? '') &&
 		type(cache.monotonic_ms) == 'int' && now >= cache.monotonic_ms;
-	let s = valid ? cache.status : empty_status(m);
+	let s = valid ? { ...cache.status } : empty_status(m);
 	let sources = {};
 	let has_sample = false;
 	if (valid) for (let key, src in cache.sources) {

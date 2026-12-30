@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=vtmodem
-PKG_RELEASE:=29
+PKG_RELEASE:=30
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -21,6 +21,7 @@ endef
 
 define Build/Prepare
 	mkdir -p $(PKG_BUILD_DIR)
+	$(CP) ./src/vt-serial.h $(PKG_BUILD_DIR)/
 	$(CP) ./src/vt-at.c $(PKG_BUILD_DIR)/
 	$(CP) ./src/vt-sms.c $(PKG_BUILD_DIR)/
 	$(CP) ./src/vt-traffic-db.c $(PKG_BUILD_DIR)/

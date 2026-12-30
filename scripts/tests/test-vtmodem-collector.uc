@@ -242,3 +242,106 @@ radio_slot(replace(registered, "'lte'", "'umts'"), rf_text, standard);
 radio_slot(replace(registered, "'registered'", "'not-registered-searching'"), rf_text, standard);
 radio_slot(registered, null, cphy);
 assert(ca_cache.sources.qmi_radio.error == 'query_failed', 'A failed command does not renew old CPHY data');
+
+// A single lost command is retried in the next normal RF slot. A persistent
+// failure falls back to RF. No additional client is opened within a round.
+ca = radio_slot(registered, pcc + scc, cphy);
+assert(ca.secondary[0].state == 'activated', 'Transient CPHY failure recovers after one slot');
+radio_slot(registered, null, cphy);
+radio_slot(registered, null, cphy);
+radio_slot(registered, rf_text, standard);
+
+let mix = "WCDMA:\n RSSI: '-88 dBm'\n RSCP: '-96 dBm'\nLTE:\n RSRP:   '-113 dBm'\n SNR:\t'0.0 dB'\n5G:\n RSRP: '-79 dBm'";
+let sample = new_cache(m, 0, 0);
+function put_sample(spec, out, ms) { apply_sample(sample, spec, { ok: true, output: out }, ms, 100); }
+put_sample(signal, mix, 10);
+assert(sample.sources.qmi_signal.error && sample.status.qmi_signal == null, 'Mixed RAT is unknown on cold boot');
+put_sample(serving, registered, 100);
+put_sample(signal, mix, 110);
+assert(sample.status.qmi_signal.rsrp_dbm == -113 && sample.status.qmi_signal.snr_db === 0.0 &&
+       sample.status.qmi_signal.rscp_dbm == null, 'LTE wins on registered LTE including a zero SNR');
+put_sample(signal, "LTE:\n RSRP: '-32768 dBm'\n RSRQ: 'n/a'\n RSSI: '0 dBm'", 120);
+assert(sample.sources.qmi_signal.error == 'unrecognized_reply' && sample.sources.qmi_signal.monotonic_ms == 110,
+	'No plausible data cannot advance a good sample');
+put_sample(signal, mix, 150);
+put_sample(serving, replace(registered, "'lte'", "'umts'"), 180);
+assert(cached_status_at(sample, m, 181).telemetry.sources.qmi_signal.stale, 'A previous LTE measurement is no longer live');
+put_sample(signal, mix, 210);
+assert(sample.status.qmi_signal.rscp_dbm == -96 && sample.status.qmi_signal.rsrp_dbm == null, 'Serving WCDMA selected');
+put_sample(signal, mix, 25000);
+assert(sample.sources.qmi_signal.error == 'unrecognized_reply', 'Expired serving RAT cannot disambiguate mixed NAS');
+assert(cached_status_at(sample, early, 25001).qmi_signal == null, 'Removed control port invalidates its cache');
+let private_text = "+123456\nстрока 1\n' $literal\n";
+let echo_private = worker_command(['/bin/cat'], 1500, private_text);
+assert(echo_private.ok && echo_private.output === private_text, 'Private fd input including apostrophe and newlines');
+
+let backoff = {}, retries = [], out_count = 0, tick = 0;
+for (let t in [ 0, 5000, 10000, 15000, 20000, 25000, 30000, 35000, 40000, 45000, 50000 ]) {
+	tick = t;
+	collect_round(sample, m, [signal], backoff, () => {
+		push(retries, tick);
+		return { ok: false, output: '' };
+	}, () => tick, () => 100, () => false, () => out_count++);
+}
+assert(join(',', retries) == '0,5000,20000,50000', 'NAS failure throttling is bounded per source');
+assert(out_count == 11, 'One status publication per round, including retries');
+let slow = {}, did = {}, rounds = 0;
+for (let n = 0; n < 16; n++) {
+	tick = n * 5000;
+	collect_round(sample, m, qs, slow, (argv, budget) => {
+		did[argv[-1]] = true;
+		tick += budget;
+		return { ok: false, output: '' };
+	}, () => tick, () => 100, () => false, () => rounds++);
+}
+assert(rounds == 16 && did['AT+CGMI'] && did['AT+CIMI'] && did['AT^DEBUG?'] && did['--nas-get-serving-system'],
+	'Bounded rounds give lower-frequency requests a turn under persistent failures');
+print('VTMODEM_R30_SCHEDULER_AND_SIGNAL_OK\n');
+
+// Resolve the actual detector code against sysfs snapshots. It must not
+// combine a T99 AT port with another modem's QMI control node or data link.
+let detector_text = readfile('package/vtmodem/files/usr/share/vtmodem/telemetry-cache.uc');
+let start_detect = index(detector_text, 'function find_usb(');
+let length_detect = index(detector_text, 'function empty_status(') - start_detect;
+assert(start_detect > 0 && length_detect > 0);
+let fixture = loadstring(`
+let files = {}, dirs = {}, paths = {}, types = {};
+function readfile(p) { return files[p]; }
+function stat(p) { return { type: types[p] }; }
+function glob(p) { return dirs[p] ?? []; }
+function realpath(p) { return paths[p]; }
+function basename(p) { return split(p, '/')[-1]; }
+function dirname(p) { let a = split(p, '/'); pop(a); return join('/', a); }
+` + substr(detector_text, start_detect, length_detect) +
+'\nreturn { files, dirs, paths, types, detect: detect_modem };', { raw_mode: true })();
+let parent = '/sys/bus/usb/devices/1-1', real = '/sys/devices/usb1/1-1';
+let ser = real + '/1-1:1.2', wdm = real + '/1-1:1.4';
+fixture.dirs['/sys/bus/usb/devices/*/idVendor'] = [parent + '/idVendor'];
+fixture.files[parent + '/idVendor'] = '05c6';
+fixture.files[parent + '/idProduct'] = '9025';
+fixture.files[parent + '/devnum'] = '4';
+fixture.paths[parent] = real;
+fixture.paths['/dev/t99w175-at'] = '/dev/ttyUSB7';
+fixture.types['/dev/ttyUSB7'] = fixture.types['/dev/cdc-wdm0'] = 'char';
+fixture.paths['/sys/class/tty/ttyUSB7/device'] = ser + '/ttyUSB7';
+fixture.files[ser + '/bInterfaceProtocol'] = '40';
+fixture.paths['/sys/class/usbmisc/cdc-wdm0/device'] = wdm;
+fixture.paths['/sys/class/net/wwan0/device'] = wdm;
+let identified = fixture.detect();
+assert(identified.generation === '1-1:4' && identified.at_port == '/dev/t99w175-at' &&
+	identified.data_interface == 'wwan0' && identified.control_device == '/dev/cdc-wdm0', 'Renumbered ttyUSB7');
+fixture.paths['/sys/class/usbmisc/cdc-wdm0/device'] = real + '0/1-10:1.4';
+assert(fixture.detect().control_device === '' && fixture.detect().data_interface === '', 'Foreign QMI rejected');
+fixture.files[ser + '/bInterfaceProtocol'] = '30';
+assert(fixture.detect() == null, 'Stale alias now points to DIAG');
+fixture.files[parent + '/idVendor'] = '8087';
+fixture.files[parent + '/idProduct'] = '095a';
+fixture.dirs['/dev/ttyACM*'] = ['/dev/ttyACM0', '/dev/ttyACM4'];
+for (let n in ['0','4']) {
+	fixture.types['/dev/ttyACM' + n] = 'char';
+	fixture.paths['/dev/ttyACM' + n] = '/dev/ttyACM' + n;
+}
+fixture.paths['/sys/class/tty/ttyACM0/device'] = real + '0/1-10:1.2';
+fixture.paths['/sys/class/tty/ttyACM4/device'] = ser;
+assert(fixture.detect().at_port === '/dev/ttyACM4', 'Only use ACM on the matching USB parent');
+print('VTMODEM_R30_USB_OWNERSHIP_OK\n');

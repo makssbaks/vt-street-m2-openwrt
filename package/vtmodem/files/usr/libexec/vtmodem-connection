@@ -1,7 +1,7 @@
 #!/bin/sh
 # Serialize whole interface actions. This is NOT the modem's AT/QMI lock.
 umask 077
-D=/var/run/vtmodem-connection
+D=/tmp/run/vtmodem-connection
 mkdir -p "$D" || exit 1
 chmod 700 "$D" || exit 1
 exec 9>>"$D/lock" || exit 1

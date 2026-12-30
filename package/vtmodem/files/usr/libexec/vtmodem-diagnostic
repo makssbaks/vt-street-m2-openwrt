@@ -5,10 +5,10 @@ export LC_ALL=C
 D=/dev/cdc-wdm0
 A=/dev/t99w175-at
 fail() { echo "$1"; exit 1; }
-exec 6>/tmp/vtmodem-radio.lock
+exec 6>>/tmp/vtmodem-radio.lock
 flock -n 6 || fail BUSY
-mkdir -p /var/run/vtmodem-connection
-exec 5>>/var/run/vtmodem-connection/lock
+mkdir -p /tmp/run/vtmodem-connection
+exec 5>>/tmp/run/vtmodem-connection/lock
 flock -n 5 || fail BUSY
 configured=$(uci -q get network.modem.proto) || fail PROTOCOL
 [ "$configured" = t99w175qmi ] || fail PROTOCOL
@@ -40,7 +40,7 @@ case "$1" in
 	recover)
 		reason=$(timeout -s INT 8 qmicli -d "$D" -p --nas-get-serving-system 2>&1) && fail NAS_OK
 		case "$reason" in *ClientIdsExhausted*) ;; *) fail OTHER_ERROR;; esac
-		last=/var/run/vtmodem/reset.stamp
+		last=/tmp/run/vtmodem/reset.stamp
 		now=$(cut -d. -f1 /proc/uptime)
 		[ ! -s "$last" ] || [ $((now-$(cat "$last"))) -ge 1800 ] || fail COOLDOWN
 		offline

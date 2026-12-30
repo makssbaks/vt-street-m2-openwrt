@@ -10,7 +10,8 @@ let rev = '12345678-1234-1234-1234-123456789abc';
 let input = { enabled: true, confirm:true, token:'123456789:abcdefghijklmnopqrstuvwxyz_ABCD', chat:'-100111', proxy:'', revision:'' };
 let cfg = configure(input, null, rev, status);
 assert(valid_account(cfg), 'Valid account and fresh T99 SIM');
-for (let bad in [{token:'x'}, {token:input.token + '\nurl=file:///a'}, {chat:'-0'}, {chat:'@name'}, {proxy:'socks5h://123.4.5.6:65536'},
+for (let bad in [{token:'x'}, {token:input.token + chr(0) + 'x'}, {chat:input.chat + chr(0)},
+	{proxy:'http://127.0.0.1:8080' + chr(0)}, {token:input.token + '\nurl=file:///a'}, {chat:'-0'}, {chat:'@name'}, {proxy:'socks5h://123.4.5.6:65536'},
 	{proxy:'http://123.4.5.256:1234'}, {proxy:'http://example.org:8080'}, {enabled:'yes'}, {confirm:false}, {revision:rev}])
 	assert(configure({...input,...bad},null,rev,status).error, 'No unvalidated curl config, target or stale update');
 for (let proxy in ['http://10.1.1.1:8080', 'socks5h://127.0.0.1:1080'])

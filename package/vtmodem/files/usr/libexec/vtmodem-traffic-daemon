@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 umask 077
-state=/var/run/vtmodem-traffic
+state=/tmp/run/vtmodem-traffic
 data=/etc/vtmodem/traffic
 config=/etc/vtmodem/vnstat.conf
 child=

@@ -30,7 +30,7 @@ device_ready()
 	tty="$(basename "$(readlink -f /dev/t99w175-at 2>/dev/null)")"
 	atpath="$(readlink -f "/sys/class/tty/$tty/device" 2>/dev/null)"
 	case "$atpath" in "$root"/*) ;; *) return 1 ;; esac
-	return 0
+	[ "$(cat "${atpath%/*}/bInterfaceProtocol" 2>/dev/null)" = 40 ]
 }
 
 main()

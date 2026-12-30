@@ -7,7 +7,7 @@ const JOB_DIR = CACHE_DIR + '/jobs';
 const ACTIVE_DIR = JOB_DIR + '/active';
 const RETAIN_MS = 86400000;
 const MAX_JOBS = 64;
-function valid_id(id) { return type(id) == 'string' && match(id, /^[0-9a-f]{32}$/) != null; }
+function valid_id(id) { return type(id) == 'string' && length(id) == 32 && match(id, /^[0-9a-f]{32}$/) != null; }
 function refused(id, code, message) {
 	return { ok: false, job_id: id, error_code: code, error: message, retry_safe: true };
 }
@@ -20,7 +20,7 @@ function validate_request(kind, args) {
 	if (!valid_id(args?.request_id)) return 'A 32-digit hexadecimal request id is required';
 	if (kind == 'list') return null;
 	if (kind == 'send') {
-		if (type(args.phone) != 'string' || !match(args.phone, /^\+?[0-9]{1,20}$/))
+		if (type(args.phone) != 'string' || index(args.phone, chr(0)) >= 0 || !match(args.phone, /^\+?[0-9]{1,20}$/))
 			return 'Invalid recipient number';
 		if (type(args.text) != 'string' || !length(args.text) || length(args.text) >= 16384 || index(args.text, chr(0)) >= 0)
 			return 'SMS text is empty or too large';
@@ -32,7 +32,7 @@ function validate_request(kind, args) {
 	for (let m in args.messages) {
 		if (type(m) != 'object' || type(m.id) != 'int' || m.id < 0 || m.id > 65535 ||
 			type(m.fingerprint) != 'string' || length(m.fingerprint) < 4 ||
-			length(m.fingerprint) > 1024 || length(m.fingerprint) % 2 != 0 ||
+			length(m.fingerprint) > 1024 || index(m.fingerprint, chr(0)) >= 0 || length(m.fingerprint) % 2 != 0 ||
 			!match(m.fingerprint, /^[0-9A-F]+$/) || seen[m.id])
 			return 'Invalid or duplicated message identity; refresh the inbox';
 		seen[m.id] = true;
@@ -226,18 +226,25 @@ function active_job() {
 	let active = read_json(ACTIVE_DIR + '/request.json');
 	return valid_id(active?.id) ? read_json(JOB_DIR + '/' + active.id + '.json', 262144) : null;
 }
-function run_sms_job(job, modem, runner, now) {
+function run_sms_job(job, modem, runner, now, current_modem) {
 	if (job.state != 'queued') return uncertain_result(job.kind, 'This request has already started');
 	if (!modem || modem.generation != job.generation || modem.type != 't99w175')
 		return { ok: false, supported: true, outcome_unknown: false, error: 'Modem changed before the request started' };
 	let timeout = job.kind == 'send' ? 240000 : 20000;
 	let deadline = now() + timeout;
-	function call(args) {
+	function call(args, input) {
+		// Multipart deletion opens the tty once per record. USB re-enumeration
+		// between records must stop the batch before another command.
+		if (current_modem) {
+			let live = current_modem();
+			if (!live || live.generation !== job.generation || live.type !== 't99w175' || live.at_port !== modem.at_port)
+				return { ok: false, outcome_unknown: false, error: 'Modem changed before SMS operation' };
+		}
 		let remaining = deadline - now();
 		if (remaining < 100) return { ok: false, outcome_unknown: false, error: 'SMS operation deadline reached' };
 		let argv = [ '/usr/bin/vt-sms', '-t', sprintf('%d', remaining), '-d', modem.at_port ];
 		for (let arg in args) push(argv, arg);
-		let reply = runner(argv, remaining + 250);
+		let reply = runner(argv, remaining + 250, input);
 		try {
 			let result = json(reply.output);
 			if (type(result) == 'object' && type(result.ok) == 'bool') {
@@ -248,10 +255,10 @@ function run_sms_job(job, modem, runner, now) {
 		return uncertain_result(job.kind, 'No complete result from SMS worker');
 	}
 	if (job.kind == 'list') return call([ 'list' ]);
-	if (job.kind == 'send') return call([ 'send', job.args.phone, job.args.text ]);
+	if (job.kind == 'send') return call([ 'send-stdin' ], job.args.phone + '\n' + job.args.text);
 	let result = { ok: true, deleted: 0, total: length(job.args.messages), outcome_unknown: false };
 	for (let m in job.args.messages) {
-		let part = call([ 'delete', sprintf('%d', m.id), m.fingerprint ]);
+		let part = call([ 'delete-stdin', sprintf('%d', m.id) ], m.fingerprint);
 		if (!part.ok) {
 			result.ok = false; result.error = part.error ?? 'Message part could not be deleted';
 			result.error_code = part.error_code ?? part.code;

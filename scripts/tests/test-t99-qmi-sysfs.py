@@ -57,6 +57,22 @@ MODEM="$(find_modem)"
 [ "$MODEM" = "$USB" ] || exit 13
 [ "$(find_tty_by_protocol 40)" = "$WORK/dev/ttyUSB2" ] || exit 14
 ready_state "$MODEM" || exit 15
+ensure_dynamic_id || exit 16
+make_aliases || exit 17
+before=$(ls -di "$WORK/dev/t99w175-at")
+make_aliases || exit 18
+[ "$(ls -di "$WORK/dev/t99w175-at")" = "$before" ] || exit 19
+echo 30 >"$USB/1-1:1.2/bInterfaceProtocol"
+device_ready && exit 22
+echo 40 >"$USB/1-1:1.2/bInterfaceProtocol"
+# Swap the tty number without modifying the physical USB path or protocol.
+mv "$WORK/sys/class/tty/ttyUSB2" "$WORK/sys/class/tty/ttyUSB7"
+mv "$WORK/dev/ttyUSB2" "$WORK/dev/ttyUSB7"
+make_aliases || exit 23
+[ "$(readlink "$WORK/dev/t99w175-at")" = "$WORK/dev/ttyUSB7" ] || exit 24
+mv "$WORK/sys/class/tty/ttyUSB7" "$WORK/sys/class/tty/ttyUSB2"
+mv "$WORK/dev/ttyUSB7" "$WORK/dev/ttyUSB2"
+make_aliases || exit 25
 '''
     p=subprocess.run(['sh','-c',harness],env=env,text=True,capture_output=True,timeout=5)
     assert p.returncode==0,(p.returncode,p.stdout,p.stderr)

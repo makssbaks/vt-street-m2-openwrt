@@ -3,11 +3,11 @@
 import { open, readfile, writefile, mkdir, chmod, rename } from 'fs';
 
 const UINT64_MAX = '18446744073709551615';
-const CACHE = '/var/run/vtmodem-traffic/status.json';
+const CACHE = '/tmp/run/vtmodem-traffic/status.json';
 
 function clock_state() {
 	for (let pair in [['time-synced', 'ntp'], ['time-confirmed', 'manual']])
-		if (match(trim(readfile('/var/run/vtmodem-traffic/' + pair[0]) ?? ''), /^[1-9][0-9]{8,10}$/))
+		if (match(trim(readfile('/tmp/run/vtmodem-traffic/' + pair[0]) ?? ''), /^[1-9][0-9]{8,10}$/))
 			return { clock_synced: true, clock_source: pair[1] };
 	return { clock_synced: false, clock_source: null };
 }
@@ -21,7 +21,7 @@ function check_time_confirmation(requested, now) {
 function traffic_confirm_time(requested) {
 	let now = time(), error = check_time_confirmation(requested, now);
 	if (error) return { ok: false, error: error, router_time: now };
-	let state = '/var/run/vtmodem-traffic', path = state + '/time-confirmed';
+	let state = '/tmp/run/vtmodem-traffic', path = state + '/time-confirmed';
 	mkdir(state, 0700);
 	if (!writefile(path + '.new', sprintf('%d\n', now)) ||
 	    !chmod(path + '.new', 0600) || !rename(path + '.new', path))

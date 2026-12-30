@@ -20,8 +20,8 @@ assert(length(links) == 6);
 for (let path in links) {
 	let name = split(path, '/')[-1];
 	let html = page(name);
-	assert(index(html, '12345-vt29-') >= 0);
-	assert(index(html, '<small>r29') >= 0);
+	assert(index(html, '12345-vt30-') >= 0);
+	assert(index(html, '<small>r30') >= 0);
 	assert(index(html, 'class="vt-head"') >= 0 && index(html, 'class="vt-head"') < index(html, 'id="view"'));
 	assert(index(html, '</nav>') > index(html, 'class="vt-head"') && index(html, '</nav>') < index(html, 'id="view"'));
 	let nav_start = index(html, '<nav class="vt-tabs"');

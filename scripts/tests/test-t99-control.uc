@@ -8,6 +8,35 @@ function fixture(name) { return readfile(`scripts/tests/fixtures/t99-control-${n
 function json(value) { return sprintf('%J', value); }
 function equal(a, b, why) { assert(json(a) == json(b), why); }
 let device = '/dev/t99w175-at';
+let usb = '1-1:4:234:ttyUSB2';
+function generation() { return usb; }
+function expected(key, settings) { return json([usb, key == 'unlock' ? 'lock' : key, settings]); }
+// Exercise the real path checks with a virtual ttyUSB7, without device access.
+let source = readfile('package/vtmodem/files/usr/share/vtmodem/t99-control.uc');
+let first = index(source, 'function radio_generation('), last = index(source, 'function setting_token(');
+assert(first >= 0 && last > first, 'Locate USB endpoint validation');
+let fake = loadstring("import { dirname, basename } from 'fs';\n" +
+	"let io = {}; function realpath(p) { return io[p]; } function stat(p) { return io[p]; } function readfile(p) { return io[p]; }\n" +
+	substr(source, first, last - first) + "\nreturn { io, read: radio_generation };", { raw_mode: true })();
+let parent = '/sys/devices/platform/usb1/1-2.1', iface = parent + '/1-2.1:1.2';
+fake.io[device] = '/dev/ttyUSB7';
+fake.io['/dev/ttyUSB7'] = { type: 'char' };
+fake.io['/sys/class/tty/ttyUSB7/device'] = iface + '/ttyUSB7';
+fake.io[iface + '/bInterfaceProtocol'] = '40\n';
+fake.io[parent + '/idVendor'] = '05c6\n';
+fake.io[parent + '/idProduct'] = '9025\n';
+fake.io[parent + '/devnum'] = '8\n';
+fake.io[parent] = { inode: 423 };
+assert(fake.read() === '1-2.1:8:423:ttyUSB7', 'Resolve canonical AT sysfs path regardless of tty number');
+for (let key in [device, '/dev/ttyUSB7', '/sys/class/tty/ttyUSB7/device', iface + '/bInterfaceProtocol',
+                 parent + '/idVendor', parent + '/idProduct', parent + '/devnum', parent]) {
+	let saved = fake.io[key];
+	fake.io[key] = null;
+	assert(fake.read() === null, 'Incomplete USB metadata blocks a radio transaction');
+	fake.io[key] = saved;
+}
+fake.io[iface + '/bInterfaceProtocol'] = '30\n';
+assert(fake.read() === null, 'Do not configure the DIAG interface');
 let texts = {
 	'AT^SLMODE?': fixture('mode'), 'AT^SLMODE=?': fixture('mode-support'),
 	'AT^SLBAND=?': fixture('supported'), 'AT^BAND_PREF?': fixture('bands'),
@@ -50,47 +79,52 @@ for (let raw in ['^LTE_LOCK:', '^LTE_LOCK: (213,1275),garbage', '^LTE_LOCK:504,1
 
 let calls = [], budget = 0;
 function record(argv, timeout_ms) {
-	assert(argv[0] == '/usr/bin/vt-at' && argv[1] == '-t' && argv[3] == device && length(argv) == 5, 'Fixed executable and argument vector');
+	assert(argv[0] == '/usr/bin/vt-at' && argv[1] == '-t' && argv[3] == '-g' &&
+		(argv[4] == '4:234' || argv[4] == '5:235') && argv[5] == device && length(argv) == 7, 'Fixed executable and argument vector');
 	assert((argv[2] == '3000' && timeout_ms == 3500) || (argv[2] == '10000' && timeout_ms == 10500), 'Both timeout layers bounded');
 	budget += timeout_ms;
 	assert(budget <= 55000, 'Conservative per-action budget');
-	push(calls, argv[4]);
+	if (argv[2] == '10000') assert(argv[4] == '4:234', 'Writes bound to the initial generation');
+	push(calls, argv[6]);
 }
 function reset() { calls = []; budget = 0; }
 function read_runner(argv, timeout_ms) {
 	record(argv, timeout_ms);
-	assert(texts[argv[4]] != null, 'Read-only runner cannot execute a write');
-	return { ok: true, output: texts[argv[4]] };
+	assert(texts[argv[6]] != null, 'Read-only runner cannot execute a write');
+	return { ok: true, output: texts[argv[6]] };
 }
-let status = collect_control(device, read_runner);
+let status = collect_control(device, read_runner, generation);
 assert(status.ok && status.supported && length(status.errors) == 0 && length(calls) == 6, 'Six actual read/test queries collected');
-equal(status.tokens.mode, json(status.mode), 'Mode token exact');
-equal(status.tokens.bands, json(status.bands), 'Band stale token includes every technology');
+equal(status.tokens.mode, expected('mode', status.mode), 'Mode token bound to USB instance and setting');
+equal(status.tokens.bands, expected('bands', status.bands), 'Band stale token includes every technology');
+assert(status.tokens.lock !== status.tokens.priority, 'Two unset lists cannot share the same token');
 reset();
 assert(collect_control('/dev/ttyUSB2', read_runner).supported === false && length(calls) == 0, 'Device alias must be validated before any command');
 reset();
 let failed = collect_control(device, (argv, timeout_ms) => {
 	record(argv, timeout_ms);
-	return argv[4] == 'AT^LTE_LOCK?' ? { ok: false, output: texts[argv[4]] } : { ok: true, output: texts[argv[4]] };
-});
+	return argv[6] == 'AT^LTE_LOCK?' ? { ok: false, output: texts[argv[6]] } : { ok: true, output: texts[argv[6]] };
+}, generation);
 assert(failed.lock === null && failed.tokens.lock === null && length(failed.errors) == 1, 'Failed query ignores even apparently useful output');
 
 reset();
 let missing_priority = collect_control(device, (argv, t) => {
 	record(argv, t);
-	return { ok: true, output: argv[4] == 'AT^BAND_PRI?' ? '' : texts[argv[4]] };
-});
+	return { ok: true, output: argv[6] == 'AT^BAND_PRI?' ? '' : texts[argv[6]] };
+}, generation);
 assert(missing_priority.priority === null && missing_priority.tokens.priority === null &&
 	missing_priority.diagnostics.priority.code == 'unrecognized_response', 'Unknown priority remains non-writable and diagnosed');
 
-function args(action, value, expected) { return { action, value, expected: json(expected), confirm: true }; }
+function args(action, value, settings) { return { action, value, expected: expected(action, settings), confirm: true }; }
 function reject_without_query(request) {
-	reset(); let result = apply_control(device, request, read_runner);
+	reset(); let result = apply_control(device, request, read_runner, generation);
 	assert(result.ok === false && result.changed === false && length(calls) == 0, 'Invalid input cannot issue even a query');
 }
 reject_without_query({ action: 'mode', value: '1,2', expected: status.tokens.mode, confirm: false });
 reject_without_query(args('mode', '1,2; reboot', status.mode));
 reject_without_query(args('mode', '1,9', status.mode));
+reject_without_query(args('mode', '1,2\x00extra', status.mode));
+reject_without_query(args('lock', '213,1275\x00extra', []));
 reject_without_query(args('priority', '1,1', []));
 reject_without_query(args('priority', '1,3$(reboot)', []));
 reject_without_query(args('lock', '504,1275', []));
@@ -100,13 +134,13 @@ reject_without_query(args('bands', '', bands));
 reject_without_query(args('bands', '1,1', bands));
 reject_without_query(args('reset', '', null));
 reset();
-let result = apply_control(device, args('priority', '1,3', [7]), read_runner);
+let result = apply_control(device, args('priority', '1,3', [7]), read_runner, generation);
 assert(result.ok === false && result.changed === false && length(calls) == 1, 'Stale guard stops before capability checks or writes');
 reset();
-result = apply_control(device, args('priority', '200', []), read_runner);
+result = apply_control(device, args('priority', '200', []), read_runner, generation);
 assert(result.ok === false && result.changed === false && length(calls) == 2, 'Unsupported band refused before write');
 reset();
-result = apply_control(device, args('mode', '1,2', status.mode), read_runner);
+result = apply_control(device, args('mode', '1,2', status.mode), read_runner, generation);
 assert(result.ok && !result.changed && result.verified && length(calls) == 4, 'Mode no-op performs safety reads but no write');
 
 function transaction(request, responses) {
@@ -114,9 +148,9 @@ function transaction(request, responses) {
 	let result = apply_control(device, request, (argv, timeout_ms) => {
 		record(argv, timeout_ms);
 		let step = responses[i++];
-		assert(step != null && argv[4] == step[0], `Unexpected command ${argv[4]}`);
+		assert(step != null && argv[6] == step[0], `Unexpected command ${argv[6]}`);
 		return type(step[1]) == 'string' ? { ok: true, output: step[1] } : step[1];
-	});
+	}, generation);
 	assert(i == length(responses), 'All expected commands executed exactly once');
 	return result;
 }
@@ -202,7 +236,34 @@ result = transaction(args('bands', too_many, bands), [
 ]);
 assert(!result.ok && !result.changed, 'Missing enabled band plus desired list over 15 is rejected before any write');
 reset();
-result = apply_control(device, args('lock', '1,2', []), (argv, timeout_ms) => { record(argv, timeout_ms); die('simulated runner failure'); });
+result = apply_control(device, args('lock', '1,2', []), (argv, timeout_ms) => { record(argv, timeout_ms); die('simulated runner failure'); }, generation);
 assert(!result.ok && !result.changed && length(calls) == 1, 'Runner exception during preflight becomes a refusal');
+
+reset();
+result = collect_control(device, read_runner, () => null);
+assert(!result.ok && length(calls) == 0 && result.tokens.mode === null, 'No AT query until the USB endpoint is verified');
+reset();
+result = collect_control(device, () => ({ ok: false }), generation);
+assert(!result.ok && length(result.errors) == 6, 'A complete failure cannot discard the UI draft as a successful refresh');
+let replacement = '1-1:5:235:ttyUSB2';
+reset();
+let request = args('lock', '213,1275', []);
+result = apply_control(device, request, read_runner, () => replacement);
+assert(!result.ok && !result.changed && length(calls) == 1, 'Same settings on a different USB instance never authorize a write');
+reset();
+result = apply_control(device, request, read_runner, () => length(calls) ? replacement : usb);
+assert(!result.ok && !result.changed && length(calls) == 1, 'A USB change during preflight stops the transaction');
+reset();
+result = apply_control(device, request, (argv, t) => {
+	if (argv[6] != 'AT^LTE_LOCK=213,1275') return read_runner(argv, t);
+	record(argv, t);
+	return {ok: true, output: ''};
+}, () => length(calls) >= 2 ? replacement : usb);
+assert(!result.ok && result.changed && !result.verified && length(calls) == 2,
+	'Never read back or repeat a write on the replacement device');
+reset();
+result = collect_control(device, read_runner, () => length(calls) == 3 ? replacement : usb);
+assert(!result.ok && length(calls) == 3 && result.tokens.mode === null,
+	'A status read spanning a USB replacement must not issue stale tokens');
 
 print('T99_CONTROL_TESTS_OK\n');

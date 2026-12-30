@@ -167,14 +167,40 @@ const connected = render({
 	t99_session: connectedSession,
 	t99_link: { raw_ip: true, mac: null }
 });
-assert.equal(values(connected, 'Обзор')['Передача данных'], 'Подключено');
-assert.equal(values(connected, 'Радиосеть и сота')['Канал данных'], 'Подключено (QMI / wwan0)');
+assert.equal(values(connected, 'Обзор')['Передача данных'], 'Интерфейс активен');
+assert.equal(values(connected, 'Радиосеть и сота')['Канал данных'], 'Интерфейс активен (QMI / wwan0)');
 assert.equal(values(connected, 'Радиосеть и сота')['Адрес IPv4'], '10.169.86.163/29');
 assert.equal(values(connected, 'Сведения о модеме')['Серверы DNS'], '85.249.22.248');
 assert.equal(values(connected, 'Сведения о модеме')['MAC интерфейса данных'], 'Не применяется (Raw IP)');
 assert.equal(values(connected, 'Сведения о модеме').ICCID, '8901234567890123456');
 assert.equal(Object.hasOwn(values(connected, 'Сведения о модеме'), 'Профили DNS'), false);
 assert.doesNotMatch(text(connected), /stale DNS profile|old AT value/);
+
+// A netifd address and a positive AT indication cannot prove packet service.
+const activeSource = { stale:false, age_seconds:3 };
+const failedNAS = { rat:'none', PS:'detached', Forbidden:'yes', 'Registration state':'registration-denied' };
+const clash = { serving:failedNAS, registration:'0,1', t99_session:connectedSession,
+	telemetry:{ stale:false, sources:{ serving:activeSource, t99_session:activeSource } } };
+const deniedPage = render(clash);
+assert.equal(values(deniedPage, 'Обзор')['Сеть'], 'Регистрация отклонена');
+assert.equal(values(deniedPage, 'Обзор')['Передача данных'], 'Недоступна');
+assert.equal(values(deniedPage, 'Радиосеть и сота')['Канал данных'], 'Интерфейс активен (QMI / wwan0)');
+assert.equal(values(deniedPage, 'Радиосеть и сота')['Адрес IPv4'], '10.169.86.163/29');
+assert.match(text(deniedPage), /Интерфейс modem активен, но передача данных/);
+assert.doesNotMatch(text(deniedPage), /Подключено|SIM заблокирована/);
+for (const serving of [ { Forbidden:'yes' }, { rat:'none' }, { Status:'power-save' }, { Status:'no-service' },
+	{ 'Registration state':'registered', rat:'lte', PS:'detached' } ])
+	assert.equal(values(render({ ...clash, serving }), 'Обзор')['Передача данных'], 'Недоступна');
+for (const telemetry of [
+	{}, { ...clash.telemetry, stale:true }, { ...clash.telemetry, busy:true },
+	...['serving', 't99_session'].flatMap(key => [ { stale:true }, { error:'timeout' },
+		{ age_seconds:key === 'serving' ? 21 : 16 }, { age_seconds:null } ].map(change => ({
+			stale:false, sources:{ ...clash.telemetry.sources, [key]:{ ...activeSource, ...change } }
+		})))
+]) assert.doesNotMatch(text(render({ ...clash, telemetry })), /Интерфейс modem активен, но/);
+for (const changes of [ { t99_session:{up:false, pending:true} }, { type:'dell-dw5821e' },
+	{ serving:{ rat:'lte', 'Registration state':'registered', PS:'attached' } } ])
+	assert.doesNotMatch(text(render({ ...clash, ...changes })), /Интерфейс modem активен, но/);
 
 for (const [ state, expected ] of [
 	[ { up: false, pending: false, available: true }, 'Отключено' ],
@@ -225,7 +251,7 @@ const partialSession = render({ t99_session: {
 	up: true, interface: 'invalid interface',
 	ipv4: [ { address: '0.0.0.0', mask: 0 } ], dns: [ '2001:db8::53', null, '85.249.22.248' ]
 } });
-assert.equal(values(partialSession, 'Радиосеть и сота')['Канал данных'], 'Подключено (QMI)');
+assert.equal(values(partialSession, 'Радиосеть и сота')['Канал данных'], 'Интерфейс активен (QMI)');
 assert.equal(values(partialSession, 'Радиосеть и сота')['Адрес IPv4'], '0.0.0.0/0');
 assert.equal(values(partialSession, 'Сведения о модеме')['Серверы DNS'], '2001:db8::5385.249.22.248');
 
@@ -329,9 +355,49 @@ for (const change of [
 	{ telemetry: null }
 ]) assert.doesNotMatch(lte(change)['Агрегация LTE'], /B3 \+ B20/);
 assert.equal(lte({ telemetry: { sources: { t99_ca: { age_seconds: 41 } } } })['Список несущих · AT^CA_INFO?'], '-');
+assert.equal(lte({ qmi_radio:{ ...tele2.qmi_radio, secondary:null },
+	location:{rat:'lte', channel:6350, code:215} })['Диапазон LTE'], '-');
 
 // Use a Beeline SIM on a visited T2 PLMN. The map receives only the serving identity.
 const sample = { age_seconds: 3, updated_at: 1700000000, stale: false };
+const fallbackDebug = {
+	...tele2, cesq:'', generation:'1-1:5',
+	qmi_signal:{ rsrp_dbm:-90, rssi_dbm:-58, snr_db:9 },
+	t99_radio:{ cell_id:118667785, tac:1446, cells:[
+		{ role:'secondary', band:20, rsrp_dbm:-79 },
+		{ role:'primary', band:3, earfcn:1275, pci:213, rsrp_dbm:-109.4, rsrq_db:-11, snr_db:0 }
+	] },
+	telemetry:{ stale:false, sources:{ serving:sample, location:sample, t99_radio:sample,
+		qmi_radio:sample, qmi_signal:{ ...sample, error:'timeout' } } }
+};
+const debugPage = render(fallbackDebug);
+assert.deepEqual(values(debugPage, 'Сигнал'), {
+	RSSI:'-', RSRP:'-109.4 dBm', RSRQ:'-11 dB', SNR:'0 dB', 'Температура':'-'
+});
+assert.match(text(debugPage), /основной несущей по AT\^DEBUG\?/);
+assert.doesNotMatch(text(debugPage), /Восстановить NAS|Найти сети/);
+const admin = new Function('rpc', '_', 'E', 'L', pureSource)(
+	{ declare: () => () => {} }, x => x, element, { hasViewPermission: () => true });
+assert.match(text(admin.render({...fallbackDebug, present:true, type:'t99w175'})), /Восстановить NAS/);
+for (const change of [
+	{ location:{ ...tele2.location, code:215 } },
+	{ location:{ ...tele2.location, id:118667786 } },
+	{ serving:{ ...tele2.serving, area:100 } }
+]) {
+	const switching = render({...fallbackDebug, ...change});
+	assert.equal(values(switching, 'Сигнал').RSRP, '-');
+	assert.equal(values(switching, 'Радиосеть и сота')['Диапазон LTE'], '-');
+	assert.match(values(switching, 'Радиосеть и сота')['Агрегация LTE'], /Сота изменилась/);
+	assert.deepEqual(carrierRows(switching), []);
+}
+assert.equal(values(render({ ...fallbackDebug, telemetry:{ sources:{...fallbackDebug.telemetry.sources,
+	t99_radio:{...sample, stale:true}} } }), 'Сигнал').RSRP, '-');
+for (const type of ['t99w175','dell-dw5821e','fibocom-l860'])
+	assert.equal(values(render({ type, telemetry:{ stale:true } }), 'Сигнал').RSRP, '-');
+const malformedCa = lte({ qmi_radio:{...tele2.qmi_radio, secondary:[null]}, t99_ca:[null],
+	t99_radio:{cells:[null]}, location:{neighbors:{}}, diagnostic:{action:'scan', networks:[null]}, generation:'1-1:4' });
+assert.equal(malformedCa['Агрегация LTE'], 'Нет данных');
+console.log('VT_MODEM_STATUS_DEBUG_FALLBACK_OK');
 const registered = {
 	...tele2, present: true, type: 't99w175', imsi: '250990000000000',
 	telemetry: { stale: false, sources: { serving: sample, location: sample, t99_radio: sample } },

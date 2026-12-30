@@ -11,12 +11,18 @@ import { worker_command } from './collector-core.uc';
 function post(config, text) {
 	if (account()?.revision != config.revision) return 'changed';
 	let url = mkstemp(), body = mkstemp();
-	if (!url || !body) return 'offline';
+	if (!url || !body) {
+		if (url) url.close();
+		if (body) body.close();
+		return 'offline';
+	}
 	let spec = 'url = "https://api.telegram.org/bot' + config.token + '/sendMessage"\n';
 	let data = payload(config.chat, text);
-	if (url.write(spec) != length(spec) || body.write(data) != length(data)) return 'offline';
-	url.seek(0);
-	body.seek(0);
+	if (url.write(spec) !== length(spec) || body.write(data) !== length(data) ||
+	    !url.seek(0) || !body.seek(0)) {
+		body.close(); url.close();
+		return 'offline';
+	}
 	let reply = worker_command(['/usr/bin/curl', '-q', '--silent', '--proto', '=https',
 		'--cacert', '/etc/ssl/certs/ca-certificates.crt', '--connect-timeout', '5', '--max-time', '12',
 		'--max-filesize', '65536', '--proxy', config.proxy, '--config', '/proc/self/fd/' + url.fileno(),

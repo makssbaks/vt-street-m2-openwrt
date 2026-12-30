@@ -21,15 +21,16 @@ const done = { state: 'done', generation: idle.generation, checked_at: 170000000
 	slots: [{ number: 1, active: true, card: 'present', euicc: false },
 		{ number: 2, active: false, card: 'present', euicc: true, eid_suffix: '0234' }] };
 
-async function harness(replies) {
+async function harness(replies, writable = true) {
 	const calls = [];
 	const rpc = { declare: definition => async (...args) => {
 		calls.push([definition.method, ...args]);
 		assert.equal(definition.object, 'vtmodem');
 		return replies.shift();
 	} };
-	const page = new Function('vtNav', 'view', 'rpc', 'E', '_', 'window', src)(
-		{ header: id => element('h2', {}, [id]) }, { extend: x => x }, rpc, element, x => x, { setTimeout: fn => fn() });
+	const page = new Function('vtNav', 'view', 'rpc', 'E', '_', 'window', 'L', src)(
+		{ header: id => element('h2', {}, [id]) }, { extend: x => x }, rpc, element, x => x,
+		{ setTimeout: fn => fn() }, { hasViewPermission: () => writable });
 	const root = page.render(await page.load());
 	return { calls, root, button: root.children[0].children[2] };
 }
@@ -46,6 +47,13 @@ async function harness(replies) {
 	assert.match(text(h.root), /Модем обнаружил чип eSIM/);
 	assert.match(text(h.root), /•••• 0234/);
 	assert.equal(h.button.disabled, false);
+	const reader = await harness([idle, done], false);
+	assert.match(text(reader.root), /Обновить состояние/);
+	await reader.button.attrs.click();
+	assert.deepEqual(reader.calls, [['esim_status'], ['esim_status']]);
+	assert.match(text(reader.root), /Модем обнаружил чип eSIM/);
+	const malformed = await harness([{...done, slots: [null]}]);
+	assert.doesNotMatch(text(malformed.root), /Модем обнаружил чип eSIM/);
 
 	const sim = await harness([{ ...done, slots: done.slots.slice(0, 1) }]);
 	assert.match(text(sim.root), /В доступных слотах eSIM не обнаружена/);

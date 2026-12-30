@@ -9,6 +9,9 @@ assert(validate_request('send', { request_id: id, phone: '+123456789', text: "it
 assert(validate_request('send', { request_id: id, phone: '+1;reboot', text: 'test' }) != null, 'Recipient validated');
 assert(validate_request('send', { request_id: id, phone: '+123', text: 'a' + chr(0) + 'b' }) != null, 'Embedded NUL cannot be truncated silently by process argv');
 assert(validate_request('send', { request_id: id, phone: '+123', text: sprintf('%16384s', '') }) != null, 'Text bound matches C byte buffer limit');
+assert(validate_request('list', { request_id: id + chr(0) }) != null, 'Reject extra bytes in request id');
+assert(validate_request('send', { request_id: id, phone: '+123' + chr(0) + '45', text: 'test' }) != null, 'Reject NUL in recipient');
+assert(validate_request('delete', { request_id: id, messages: [ { id: 2, fingerprint: 'AA00' + chr(0) + 'F' } ] }) != null, 'Reject NUL in PDU');
 let parts = [ { id: 5, fingerprint: '0011AB' }, { id: 6, fingerprint: 'FF22' } ];
 assert(validate_request('delete', { request_id: id, messages: parts }) == null, 'Delete binds ids to exact PDU fingerprints');
 assert(validate_request('delete', { request_id: id, messages: [ { id: 5, fingerprint: 'AA' } ] }) != null, 'One-byte fingerprint rejected like the C helper');
@@ -21,17 +24,26 @@ assert(validate_request('delete', { request_id: id, messages: [ parts[0], parts[
 let m = { type: 't99w175', generation: '1-1:4', at_port: '/dev/t99w175-at' };
 let job = { id, kind: 'send', state: 'queued', generation: m.generation, args: { phone: '+12345', text: 'test' } };
 let calls = [];
-let result = run_sms_job(job, m, (argv, deadline) => { push(calls, { argv, deadline }); return { ok: false, output: '{"ok":false,"parts_total":2,"parts_confirmed":1,"failed_part":2,"outcome_unknown":true}' }; }, () => 0);
+let result = run_sms_job(job, m, (argv, deadline, input) => { push(calls, { argv, deadline, input }); return { ok: false, output: '{"ok":false,"parts_total":2,"parts_confirmed":1,"failed_part":2,"outcome_unknown":true}' }; }, () => 0);
 assert(result.parts_confirmed == 1 && result.outcome_unknown && length(calls) == 1, 'Partial send is never retried and preserves confirmed/unknown outcome');
 assert(calls[0].argv[2] == '240000' && calls[0].deadline == 240250, 'Send has one total deadline plus small supervisor margin');
+assert(length(calls[0].argv) == 6 && calls[0].argv[5] == 'send-stdin' && calls[0].input === '+12345\ntest',
+	'No destination or SMS text in process arguments');
 job.kind = 'delete'; job.args = { messages: parts }; calls = [];
-result = run_sms_job(job, m, (argv, deadline) => {
-	push(calls, argv);
+result = run_sms_job(job, m, (argv, deadline, input) => {
+	push(calls, { argv, input });
 	return length(calls) == 1 ? { ok: true, output: '{"ok":true}' } :
 		{ ok: false, output: '{"ok":false,"code":"message_changed","error":"Message changed","outcome_unknown":false}' };
 }, () => 0);
 assert(!result.ok && result.deleted == 1 && result.total == 2 && !result.outcome_unknown, 'Partial deletion reports exactly confirmed parts');
-assert(calls[0][6] == '5' && calls[0][7] == '0011AB', 'Worker sends exact PDU to atomic compare-and-delete helper');
+assert(length(calls[0].argv) == 7 && calls[0].argv[5] == 'delete-stdin' && calls[0].argv[6] == '5' && calls[0].input == '0011AB', 'Worker sends exact PDU to atomic compare-and-delete helper');
+calls = [];
+result = run_sms_job(job, m, argv => {
+	push(calls, argv);
+	return { ok: true, output: '{"ok":true}' };
+}, () => 0, () => length(calls) ? { ...m, generation: '1-1:5' } : m);
+assert(!result.ok && result.deleted == 1 && !result.outcome_unknown && length(calls) == 1,
+	'Stop multi-record delete before using a replacement modem');
 calls = [];
 result = run_sms_job(job, { ...m, generation: '1-1:5' }, (argv) => push(calls, argv), () => 0);
 assert(!result.ok && !result.outcome_unknown && length(calls) == 0, 'Queued job does not execute on a replacement modem');

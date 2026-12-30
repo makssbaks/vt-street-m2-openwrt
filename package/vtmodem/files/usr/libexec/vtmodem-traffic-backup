@@ -2,7 +2,7 @@
 # Pause only the private accounting process, with no network or modem reset.
 set -eu
 umask 077
-state=/var/run/vtmodem-traffic
+state=/tmp/run/vtmodem-traffic
 mkdir -p "$state"
 exec 9> "$state/operation.lock"
 flock -w 5 9 || exit 1

@@ -93,4 +93,31 @@ for (let input in [ null, '', '[]', 'null', '{broken' ]) {
 decoded = boundary.decode(sprintf('%s%8193s', '{"qmi_signal":{"rssi_dbm":-71}}', ''));
 assert(decoded.qmi_signal === null && decoded.t99_radio === null, '8192 byte envelope cap remains enforced');
 
+// Test the exact RPC argument projection and quoting with a fake launcher.
+// No shell, modem operation or connection action runs here.
+let rpc_source = readfile('package/vtmodem/files/usr/share/rpcd/ucode/vtmodem');
+let start = index(rpc_source, 'function shellquote('), stop = index(rpc_source, 'const methods = {');
+assert(start >= 0 && stop > start);
+let rpc = loadstring(
+	'let calls = []; function popen(cmd) { push(calls, cmd); return {read:()=>"{\\"ok\\":true}",close:()=>0}; }\n' +
+	substr(rpc_source, start, stop - start) +
+	'\nreturn { calls, radio: radio_call, connection: connection_call, quote: shellquote };', { raw_mode:true })();
+let m = { type:'t99w175', at_port:'/dev/t99w175-at' };
+let radio = { action:'mode', value:'1,2', expected:'{}', confirm:true };
+let link = { action:'connect', expected:'{}', request_id:'0123456789abcdef0123456789abcdef', confirm:true };
+let escaped = replace(sprintf('%4096s', ''), ' ', '"');
+for (let args in [null, [], { ...radio, value:'1,2\x00x' }, { ...radio, value:'1,2\n3' },
+	{...radio, value:'AT'}, {...radio, value:sprintf('%0257d', 1)}, {...radio, expected:escaped+escaped},
+	{...radio, action:'unlock'}])
+	assert(!rpc.radio(m, args).ok, 'Malformed radio argument cannot reach the worker');
+assert(!rpc.radio({...m, at_port:'/dev/ttyUSB2'}, radio).ok, 'Only the verified alias reaches the worker');
+for (let args in [null, [], {...link, expected:escaped}, {...link, request_id:link.request_id+'\x00x'}])
+	assert(!rpc.connection(args).ok, 'Malformed session argument cannot reach the worker');
+assert(!length(rpc.calls));
+assert(rpc.quote("a'b'c") == "'a'\\''b'\\''c'", 'Every single quote is escaped');
+assert(rpc.radio(m, {...radio, extra:'IGNORE'}).ok && rpc.radio(m, {...radio, action:'unlock', value:''}).ok);
+assert(rpc.connection({...link, extra:'IGNORE'}).ok);
+assert(rpc.connection({action:'status', expected:'IGNORE'}).ok && length(rpc.calls) == 4);
+for (let cmd in rpc.calls) assert(index(cmd, 'IGNORE') < 0, 'Unused fields must not reach process arguments');
+
 print('T99_RPC_TESTS_OK\n');

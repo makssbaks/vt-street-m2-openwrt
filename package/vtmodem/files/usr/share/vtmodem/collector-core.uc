@@ -9,17 +9,25 @@ import { empty_status } from './telemetry-cache.uc';
 function shellquote(s) { return `'${replace(s, "'", "'\\''")}'`; }
 // Isolated singleton process: only one supervised child exists at a time.
 // Preserve structured failure output, needed for partial SMS outcomes.
-function worker_command(argv, timeout_ms) {
+function worker_command(argv, timeout_ms, input) {
 	let fd = mkstemp();
 	if (!fd) return { ok: false, output: '', exit_code: null };
-	let rc = null, output = '';
+	let rc = null, output = '', source = null, redirect = '';
 	try {
+		// mkstemp() unlinks immediately. Only the fd number crosses the shell.
+		if (input != null) {
+			source = mkstemp();
+			if (!source || source.write(input) !== length(input) || !source.seek(0))
+				die('Unable to prepare private input');
+			redirect = ' </proc/self/fd/' + source.fileno();
+		}
 		let args = [];
 		for (let arg in argv) push(args, shellquote(arg));
-		rc = system(`LC_ALL=C exec ${join(' ', args)} >/proc/self/fd/${fd.fileno()} 2>/dev/null`, int(timeout_ms));
+		rc = system(`LC_ALL=C exec ${join(' ', args)}${redirect} >/proc/self/fd/${fd.fileno()} 2>/dev/null`, int(timeout_ms));
 		fd.seek(0); output = fd.read(262145) ?? '';
 		if (length(output) > 262144) output = '';
 	} catch (e) {}
+	if (source) source.close();
 	fd.close();
 	return { ok: rc === 0, exit_code: rc, output };
 }
@@ -158,20 +166,37 @@ function parse_location(out) {
 	return site.rat && site.channel != null ? site : null;
 }
 
-function mixed_signal(out) {
-	if (index(out, 'WCDMA:') < 0) return parse_signal(out);
+function signal_sample(out) {
+	let value = parse_signal(out);
+	for (let k in keys(value)) if (value[k] != null) return value;
+	return null;
+}
+function radio_sample(out) {
+	let value = parse_radio(out);
+	return value.band != null && value.earfcn != null ? value : null;
+}
+// NAS may include measurements for more than one technology. Never let a
+// WCDMA neighbor overwrite the serving LTE metrics, or vice versa.
+function select_rat(lte, umts, rat) {
+	if (rat == 'lte') return lte;
+	if (rat == 'umts') return umts;
+	if (lte && umts) return null;
+	return lte ?? umts;
+}
+function mixed_signal(out, rat) {
 	let result = {}, active = false;
 	for (let raw in split(out, '\n')) {
 		let line = trim(raw);
 		if (match(line, /^[^:]+:$/)) active = line == 'WCDMA:';
-		let m = match(line, /^(RSSI|RSCP): *'(-?[0-9]+(\.[0-9]+)?) dBm'/);
-		if (active && m) result[m[1] == 'RSSI' ? 'rssi_dbm' : 'rscp_dbm'] = +m[2];
+		let m = match(line, /^(RSSI|RSCP):[ \t]*'(-?[0-9]+(\.[0-9]+)?)[ \t]+dBm'$/);
+		if (active && m && +m[2] > -200 && +m[2] < 0)
+			result[m[1] == 'RSSI' ? 'rssi_dbm' : 'rscp_dbm'] = +m[2];
 	}
-	return result.rscp_dbm != null ? result : parse_signal(out);
+	return select_rat(signal_sample(out), result.rscp_dbm != null ? result : null, rat);
 }
-function mixed_radio(out) {
-	let band = match(out, /Active Band Class: *'wcdma-([a-z0-9-]+)'/);
-	return band ? { wcdma: band[1] } : parse_radio(out);
+function mixed_radio(out, rat) {
+	let band = match(out, /Active Band Class:[ \t]*'wcdma-([a-z0-9-]+)'/);
+	return select_rat(radio_sample(out), band ? { wcdma: band[1] } : null, rat);
 }
 
 // AT^CA_INFO? lists carriers but has no SCell activation field. qmicli
@@ -248,9 +273,9 @@ function specs(modem) {
 	else if (modem.type == 'dell-dw5821e') {
 		if (modem.control_device == '/dev/cdc-wdm0') {
 			push(result, { name: 'qmi_signal', seconds: 5, max_age: 15,
-				argv: [ '/usr/bin/qmicli', '-d', '/dev/cdc-wdm0', '-p', '--nas-get-signal-info' ], parse: parse_signal });
+				argv: [ '/usr/bin/qmicli', '-d', '/dev/cdc-wdm0', '-p', '--nas-get-signal-info' ], parse: signal_sample });
 			push(result, { name: 'qmi_radio', seconds: 30, max_age: 90,
-				argv: [ '/usr/bin/qmicli', '-d', '/dev/cdc-wdm0', '-p', '--nas-get-rf-band-info' ], parse: parse_radio });
+				argv: [ '/usr/bin/qmicli', '-d', '/dev/cdc-wdm0', '-p', '--nas-get-rf-band-info' ], parse: radio_sample });
 		}
 		at('iccid', 'AT+CCID', '+CCID:', 300);
 		push(result, { name: 't99_session', seconds: 5, max_age: 15,
@@ -294,18 +319,43 @@ function same_endpoints(cache, modem) {
 		cache.status.data_interface == (modem?.data_interface ?? '');
 }
 function due_queries(queries, attempted, now) {
-	let due = [];
-	for (let q in queries) if (attempted[q.name] == null || now - attempted[q.name] >= q.seconds * 1000) push(due, q);
-	// Oldest first within priority classes: a failed/missing source cannot
-	// starve another source indefinitely during the bounded collection round.
-	return sort(due, (a, b) => (a.seconds == 5 ? 0 : 1) - (b.seconds == 5 ? 0 : 1) ||
-		(attempted[a.name] ?? -1) - (attempted[b.name] ?? -1));
+	attempted.waiting ??= {};
+	let due = [], waiting = attempted.waiting;
+	for (let q in queries) {
+		if (attempted[q.name] != null && now - attempted[q.name] < q.seconds * 1000) continue;
+		if (now < ((attempted.retry ?? {})[q.name] ?? 0)) continue;
+		waiting[q.name] ??= now;
+		push(due, q);
+	}
+	// Prioritize the serving RAT and live readings. Promote skipped requests
+	// after two rounds so slow QMI or serial failures cannot starve the rest.
+	function rank(q) {
+		if (now - waiting[q.name] >= 10000) return 0;
+		return q.name == 'serving' ? 1 : (q.seconds == 5 ? 2 : 3);
+	}
+	return sort(due, (a, b) => rank(a) - rank(b) ||
+		waiting[a.name] - waiting[b.name] || (attempted[a.name] ?? -1) - (attempted[b.name] ?? -1));
 }
 function apply_sample(cache, spec, reply, now, wall) {
 	let src = cache.sources[spec.name] ?? { monotonic_ms: null, updated_at: null };
 	src.max_age = spec.max_age;
-	let value = null;
-	if (reply.ok) try { value = spec.parse(reply.output); } catch (e) {}
+	let value = null, rat = null;
+	let serving = cache.sources.serving, net = cache.status.serving;
+	if (serving && !serving.error && now >= serving.monotonic_ms &&
+	    now - serving.monotonic_ms <= serving.max_age * 1000 && net && net['Registration state'] == 'registered')
+		rat = net.rat;
+	if (reply.ok) try { value = spec.parse(reply.output, rat); } catch (e) {}
+	if (spec.name == 'serving' && value) {
+		// Invalidate previous RAT-specific samples immediately on transition.
+		// Their timestamps describe the last good reading, not this event.
+		for (let k in [ 'qmi_signal', 'qmi_radio' ]) {
+			let old = cache.status[k];
+			if (!old || !cache.sources[k]) continue;
+			let old_rat = (old.wcdma != null || old.rscp_dbm != null) ? 'umts' : 'lte';
+			if (value.rat != old_rat || value['Registration state'] != 'registered')
+				cache.sources[k].error = 'serving_changed';
+		}
+	}
 	if (cache.status.qmi_radio?.secondary != null) {
 		// CPHY has no global cell ID. A newer NAS snapshot can invalidate
 		// it even when the same operator reuses the channel and PCI.
@@ -365,9 +415,25 @@ function collect_round(cache, modem, queries, attempted, runner, now, wall, inte
 		}
 		let reply = runner(argv, budget);
 		attempted[spec.name] = now();
+		delete attempted.waiting[spec.name];
 		apply_sample(cache, spec, reply, now(), wall());
-		if (cphy && cache.sources.qmi_radio.error) attempted.cphy_retry = now() + 300000;
-		publish(cache);
+		if (cphy) {
+			// An occasional timeout must not suppress CA for five minutes.
+			// Back off on persistent failure or a structurally unusable reply.
+			attempted.cphy_failures = reply.ok ? 0 : (attempted.cphy_failures ?? 0) + 1;
+			if (cache.sources.qmi_radio.error && (reply.ok || attempted.cphy_failures >= 2)) {
+				attempted.cphy_retry = now() + 300000;
+				attempted.cphy_failures = 0;
+			}
+		}
+		// Rate-limit repeated failed NAS calls independently. Preserve WDS,
+		// the AT fallback and the ability to service queued user requests.
+		if (spec.argv[0] == '/usr/bin/qmicli') {
+			attempted.failures ??= {}; attempted.retry ??= {};
+			let failures = reply.ok ? 0 : min(3, (attempted.failures[spec.name] ?? 0) + 1);
+			attempted.failures[spec.name] = failures;
+			attempted.retry[spec.name] = failures >= 2 ? now() + (failures == 2 ? 15000 : 30000) : 0;
+		}
 	}
 	if (modem.type == 't99w175') {
 		cache.status.t99_link = parse_link(readfile('/sys/class/net/wwan0/qmi/raw_ip'),

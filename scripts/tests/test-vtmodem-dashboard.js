@@ -87,3 +87,28 @@ assert.equal(helper.alignmentSample(wcdma, 16), null);
 const saved3 = helper.alignmentSnapshot([a3, { ...a3, stamp: 10100, rscp: -115 }], '3G');
 assert.equal(saved3.rscp, -114);
 assert.equal(saved3.ecio, -12);
+
+// A source can still be within its TTL after a handover or loss of service.
+const coherent = status(10000);
+coherent.generation = '1-1:5';
+coherent.serving = { rat:'lte', 'Registration state':'registered', id:118667785, MCC:'250', MNC:'20' };
+coherent.location = { rat:'lte', id:118667785, channel:1275, code:213, MCC:'250', MNC:'20' };
+coherent.telemetry.sources.serving = coherent.telemetry.sources.location = coherent.telemetry.sources.t99_radio;
+const current = helper.alignmentSample(coherent);
+assert.equal(current.rsrp, -107.5);
+for (const patch of [
+ { serving:{ rat:'umts' }, location:null },
+ { serving:{ ...coherent.serving, 'Registration state':'not-registered-searching' } },
+ { serving:{ ...coherent.serving, id:118667786 } },
+ { serving:{ ...coherent.serving, MNC:'99' } },
+ { location:{ ...coherent.location, code:215 } },
+ { location:{ ...coherent.location, channel:1400 } },
+ { location:{ ...coherent.location, rat:'umts' } },
+ { t99_radio:{ ...coherent.t99_radio, cell_id:118667786 } }
+]) assert.equal(helper.alignmentSample({ ...coherent, ...patch }), null);
+const series = [current];
+helper.pushAlignment(series, { ...current, generation:'1-1:6', stamp:15000 });
+assert.equal(series.length, 1);
+assert.equal(helper.alignmentSnapshot(series, 'смена USB'), null);
+assert.equal(helper.alignmentSample({ ...coherent, t99_radio:{cells:[null]} }).cell, null);
+console.log('VT_MODEM_ALIGNMENT_HANDOVER_OK');

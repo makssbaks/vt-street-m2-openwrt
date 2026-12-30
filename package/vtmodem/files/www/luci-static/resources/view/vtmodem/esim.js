@@ -40,7 +40,8 @@ function resultPane(data) {
 		failed: _('Не удалось прочитать слоты через QMI. Наличие eSIM неизвестно.'),
 		unknown: _('Модем вернул неполные данные о слотах. Наличие eSIM неизвестно.')
 	};
-	if (data.state !== 'done' || !Array.isArray(data.slots) || !data.slots.length)
+	if (data.state !== 'done' || !Array.isArray(data.slots) || !data.slots.length ||
+		!data.slots.every(function(slot) { return slot && Number.isInteger(slot.number); }))
 		return E('p', {}, [ messages[data.state] || _('Нет связи со службой VT Modem.') ]);
 	var found = data.slots.some(function(s) { return s.euicc === true; });
 	var unknown = data.slots.some(function(s) { return s.euicc == null && s.card !== 'absent'; });
@@ -60,13 +61,14 @@ return view.extend({
 	},
 
 	render: function(initial) {
+		var writable = L.hasViewPermission() === true;
 		var output = E('div', { 'role': 'status', 'aria-live': 'polite' });
 		var data = initial || {}, button = E('button', {
 			'class': 'btn cbi-button-action', 'type': 'button', 'click': check
 		});
 		function show(next) {
 			data = next || {};
-			button.textContent = !data.generation || data.state === 'pending' ?
+			button.textContent = !writable || !data.generation || data.state === 'pending' ?
 				_('Обновить состояние') : _('Проверить слоты');
 			while (output.firstChild) output.removeChild(output.firstChild);
 			output.appendChild(resultPane(data));
@@ -74,7 +76,7 @@ return view.extend({
 		function check() {
 			if (button.disabled) return;
 			button.disabled = true;
-			var generation = data.generation, probe = generation && data.state !== 'pending';
+			var generation = data.generation, probe = writable && generation && data.state !== 'pending';
 			var attempts = 0;
 			function receive(reply) {
 				if (generation && reply && reply.generation && generation !== reply.generation)

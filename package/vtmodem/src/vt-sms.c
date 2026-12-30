@@ -1,19 +1,10 @@
 #define _DEFAULT_SOURCE
 #include <ctype.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <poll.h>
-#include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
-#include <sys/file.h>
-#include <termios.h>
-#include <time.h>
-#include <unistd.h>
 
-#define DEFAULT_DEV "/dev/ttyUSB2"
-#define IO_BUF 262144
+#define DEFAULT_DEV VT_T99_AT
+#define LIST_BUF 262144
+#define IO_BUF 4096 /* setup, single PDU and confirmations */
 #ifndef SMS_TIMEOUT_MS
 #define SMS_TIMEOUT_MS 12000
 #endif
@@ -36,6 +27,8 @@
 #ifndef LOCK_FILE
 #define LOCK_FILE "/tmp/vtmodem-at.lock"
 #endif
+
+#include "vt-serial.h"
 
 static long long operation_deadline;
 
@@ -61,117 +54,16 @@ struct septets {
     size_t n;
 };
 
-static long long now_ms(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
-}
-
 static long long command_deadline(int timeout_ms)
 {
     long long d = now_ms() + timeout_ms;
     return d < operation_deadline ? d : operation_deadline;
 }
 
-static int acquire_lock(void)
-{
-    int fd = open(LOCK_FILE, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
-    if (fd < 0) return -1;
-    for (;;) {
-        if (now_ms() >= operation_deadline) { errno = ETIMEDOUT; break; }
-        if (flock(fd, LOCK_EX | LOCK_NB) == 0) return fd;
-        if (errno != EWOULDBLOCK && errno != EAGAIN && errno != EINTR) break;
-        long long remain = operation_deadline - now_ms();
-        if (remain > 0) poll(NULL, 0, remain > 20 ? 20 : (int)remain);
-    }
-    int saved = errno;
-    close(fd);
-    errno = saved;
-    return -1;
-}
-
-static int write_all(int fd, const void *buf, size_t len, long long deadline)
-{
-    const uint8_t *p = buf;
-    while (len) {
-        long long remain = deadline - now_ms();
-        if (remain <= 0) { errno = ETIMEDOUT; return -1; }
-        struct pollfd pfd = { .fd = fd, .events = POLLOUT };
-        int pr = poll(&pfd, 1, (int)remain);
-        if (pr < 0 && errno == EINTR) continue;
-        if (pr <= 0) { if (!pr) errno = ETIMEDOUT; return -1; }
-        if (!(pfd.revents & POLLOUT)) { errno = EIO; return -1; }
-        ssize_t n = write(fd, p, len);
-        if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
-        if (n <= 0) { if (!n) errno = EIO; return -1; }
-        p += n;
-        len -= (size_t)n;
-    }
-    return 0;
-}
-
-static int serial_open(const char *dev, struct termios *oldtio)
-{
-    struct termios tio;
-    int fd = open(dev, O_RDWR | O_NOCTTY | O_NONBLOCK);
-    if (fd < 0)
-        return -1;
-    if (tcgetattr(fd, oldtio) < 0) {
-        close(fd);
-        return -1;
-    }
-    tio = *oldtio;
-    cfmakeraw(&tio);
-    cfsetispeed(&tio, B115200);
-    cfsetospeed(&tio, B115200);
-    tio.c_cflag |= CLOCAL | CREAD;
-#ifdef CRTSCTS
-    tio.c_cflag &= ~CRTSCTS;
-#endif
-    tio.c_cc[VMIN] = 0;
-    tio.c_cc[VTIME] = 0;
-    if (tcsetattr(fd, TCSANOW, &tio) < 0) {
-        close(fd);
-        return -1;
-    }
-    tcflush(fd, TCIOFLUSH);
-    return fd;
-}
-
-static void serial_close(int fd, const struct termios *oldtio)
-{
-    (void)tcsetattr(fd, TCSANOW, oldtio);
-    close(fd);
-}
-
-/* 1: complete OK line, -2: complete modem error, 0: unfinished. */
-static int final_result(const char *buf)
-{
-    const char *start = buf;
-    for (const char *p = buf; *p; p++) {
-        if (*p != '\r' && *p != '\n') continue;
-        size_t n = (size_t)(p - start);
-        if (n == 2 && !memcmp(start, "OK", 2)) return 1;
-        if ((n == 5 && !memcmp(start, "ERROR", 5)) ||
-            (n >= 11 && (!memcmp(start, "+CMS ERROR:", 11) ||
-                         !memcmp(start, "+CME ERROR:", 11)))) return -2;
-        start = p + 1;
-    }
-    return 0;
-}
-
-static int has_prompt(const char *buf)
-{
-    for (const char *p = buf; *p; p++)
-        if (*p == '>' && (p == buf || p[-1] == '\r' || p[-1] == '\n')) return 1;
-    return 0;
-}
-
 static int read_until(int fd, char *buf, size_t bufsz, int prompt,
                       long long deadline)
 {
-    size_t used = 0;
+    size_t used = 0, start = 0;
     buf[0] = 0;
     while (used + 1 < bufsz) {
         long long remain = deadline - now_ms();
@@ -185,11 +77,28 @@ static int read_until(int fd, char *buf, size_t bufsz, int prompt,
         ssize_t r = read(fd, buf + used, bufsz - used - 1);
         if (r < 0 && (errno == EAGAIN || errno == EINTR)) continue;
         if (r <= 0) return -1;
-        used += (size_t)r;
+        /* Parse only new bytes, retaining a fragmented line between reads.
+         * Do not accept a notification after OK as a CMGS reference or PDU. */
+        int found_prompt = 0;
+        size_t end = used + (size_t)r;
+        for (size_t i = used; i < end; i++) {
+            if (!buf[i]) return -1;
+            if (prompt && i == start && buf[i] == '>') found_prompt = 1;
+            if (buf[i] != '\r' && buf[i] != '\n') continue;
+            const char *line = buf + start;
+            size_t n = i - start;
+            start = i + 1;
+            if ((n == 5 && !memcmp(line, "ERROR", 5)) ||
+                (n >= 11 && (!memcmp(line, "+CMS ERROR:", 11) ||
+                             !memcmp(line, "+CME ERROR:", 11)))) return -2;
+            if (n == 2 && !memcmp(line, "OK", 2)) {
+                buf[i] = 0;
+                return prompt ? -1 : 0;
+            }
+        }
+        used = end;
         buf[used] = 0;
-        int result = final_result(buf);
-        if (result == -2) return -2;
-        if (prompt ? has_prompt(buf) : result == 1) return 0;
+        if (found_prompt) return 0;
     }
     return -4;
 }
@@ -200,7 +109,7 @@ static int at_cmd(int fd, const char *cmd, char *out, size_t outsz, int timeout_
     int n = snprintf(tx, sizeof(tx), "%s\r", cmd);
     if (n <= 0 || (size_t)n >= sizeof(tx)) return -1;
     long long deadline = command_deadline(timeout_ms);
-    tcflush(fd, TCIFLUSH);
+    if (tcflush(fd, TCIFLUSH) < 0) return -1;
     if (write_all(fd, tx, (size_t)n, deadline) < 0)
         return errno == ETIMEDOUT ? -3 : -1;
     return read_until(fd, out, outsz, 0, deadline);
@@ -636,7 +545,10 @@ static int setup_sms(int fd, char *buf)
 {
     if (at_cmd(fd, "ATE0", buf, IO_BUF, 2000) < 0) return -1;
     if (at_cmd(fd, "AT+CMGF=0", buf, IO_BUF, 2000) < 0) return -1;
-    if (at_cmd(fd, "AT+CPMS=\"MT\"", buf, IO_BUF, 3000) < 0) {
+    int rc = at_cmd(fd, "AT+CPMS=\"MT\"", buf, IO_BUF, 3000);
+    if (rc < 0) {
+        /* Only retry a rejected storage, never an unfinished transaction. */
+        if (rc != -2) return -1;
         if (at_cmd(fd, "AT+CPMS=\"SM\"", buf, IO_BUF, 3000) < 0)
             return -1;
         return 1; /* fallback to SIM-only storage */
@@ -665,16 +577,17 @@ static int current_sim(int fd, char *buf, char out[21])
 
 static int list_sms(const char *dev, int notify)
 {
-    struct termios old;
-    int fd = serial_open(dev, &old);
+    struct serial_state serial;
+    int fd = serial_open(dev, &serial, operation_deadline, NULL);
+    if (fd == VT_LOCK_FAILED) { json_error("modem lock unavailable before deadline"); return 75; }
     if (fd < 0) { json_error(strerror(errno)); return 1; }
-    char *buf = calloc(1, IO_BUF);
-    if (!buf) { serial_close(fd,&old); json_error("out of memory"); return 1; }
+    char *buf = malloc(LIST_BUF);
+    if (!buf) { serial_close(fd, &serial); json_error("out of memory"); return 1; }
     char sim[21] = {0};
     int storage = setup_sms(fd, buf);
     if (storage < 0 || (notify && !current_sim(fd, buf, sim)) ||
-        at_cmd(fd, "AT+CMGL=4", buf, IO_BUF, SMS_TIMEOUT_MS) < 0) {
-        free(buf); serial_close(fd,&old); json_error("SMS list failed"); return 2;
+        at_cmd(fd, "AT+CMGL=4", buf, LIST_BUF, SMS_TIMEOUT_MS) < 0) {
+        free(buf); serial_close(fd, &serial); json_error("SMS list failed"); return 2;
     }
     if (notify) {
         char after[21] = {0};
@@ -682,12 +595,16 @@ static int list_sms(const char *dev, int notify)
         int same = probe && current_sim(fd, probe, after) && !strcmp(sim, after);
         free(probe);
         if (!same) {
-            free(buf); serial_close(fd,&old); json_error("SIM identity unavailable or changed"); return 2;
+            free(buf); serial_close(fd, &serial); json_error("SIM identity unavailable or changed"); return 2;
         }
     }
-    serial_close(fd,&old);
+    serial_close(fd, &serial);
 
-    struct sms_msg *msgs = calloc(MAX_MESSAGES, sizeof(*msgs));
+    /* Avoid reserving memory for 512 messages on every empty inbox poll. */
+    int capacity = 0;
+    for (const char *p = buf; capacity < MAX_MESSAGES && (p = strstr(p, "+CMGL:")); p += 6)
+        capacity++;
+    struct sms_msg *msgs = calloc(capacity ? (size_t)capacity : 1, sizeof(*msgs));
     if (!msgs) { free(buf); json_error("out of memory"); return 1; }
     int count = 0, pending_id = -1, truncated = 0;
     size_t budget = LIST_PAYLOAD_BUDGET;
@@ -695,29 +612,35 @@ static int list_sms(const char *dev, int notify)
     for (char *line = strtok_r(buf, "\r\n", &save); line; line = strtok_r(NULL, "\r\n", &save)) {
         while (*line == ' ' || *line == '\t') line++;
         if (!strncmp(line, "+CMGL:", 6)) {
-            int id = -1;
-            if (sscanf(line + 6, " %d", &id) == 1) pending_id = id;
+            const char *p = line + 6;
+            p += strspn(p, " \t");
+            char *end;
+            errno = 0;
+            unsigned long id = strtoul(p, &end, 10);
+            if (pending_id >= 0) truncated = 1;
+            pending_id = -1;
+            if (isdigit((unsigned char)*p) && !errno && id <= 65535 && *end == ',')
+                pending_id = (int)id;
+            else truncated = 1;
             continue;
         }
-        if (pending_id >= 0 && *line) {
-            int allhex = 1;
-            for (const char *q=line; *q; q++) if (!isxdigit((unsigned char)*q)) { allhex=0; break; }
-            if (allhex) {
-                struct sms_msg candidate = { .id = pending_id };
-                pending_id = -1;
-                if (decode_deliver_pdu(line, &candidate) != 0) continue;
-                /* 224 bytes cover fixed keys, quotes and numeric fields. */
-                size_t size = 224 + strlen(candidate.fingerprint) + strlen(candidate.time) +
-                              escaped_bytes(candidate.text) + escaped_bytes(candidate.sender);
-                if (count >= MAX_MESSAGES || size > budget) {
-                    truncated = 1;
-                    break;
-                }
-                budget -= size;
-                msgs[count++] = candidate;
-            }
+        if (pending_id < 0 || !*line) continue;
+        struct sms_msg candidate = { .id = pending_id };
+        pending_id = -1;
+        /* An unsolicited +CMT and its PDU cannot stand in for our entry. */
+        if (!isxdigit((unsigned char)*line)) { truncated = 1; continue; }
+        if (decode_deliver_pdu(line, &candidate) != 0) continue;
+        /* 224 bytes cover fixed keys, quotes and numeric fields. */
+        size_t size = 224 + strlen(candidate.fingerprint) + strlen(candidate.time) +
+                      escaped_bytes(candidate.text) + escaped_bytes(candidate.sender);
+        if (count >= capacity || size > budget) {
+            truncated = 1;
+            break;
         }
+        budget -= size;
+        msgs[count++] = candidate;
     }
+    if (pending_id >= 0) truncated = 1;
 
     /* Never give the notifier a partial baseline to compare with later. */
     if (notify && truncated) count = 0;
@@ -749,15 +672,17 @@ static void delete_result(int ok, int id, const char *error, const char *code, i
 static int delete_sms(const char *dev, int id, const char *expected)
 {
     uint8_t expected_bytes[MAX_PDU_BYTES];
-    if (!expected || hex_decode(expected, expected_bytes, sizeof(expected_bytes)) < 2) {
+    int en = expected ? hex_decode(expected, expected_bytes, sizeof(expected_bytes)) : -1;
+    if (en < 2) {
         delete_result(0, id, "A valid expected PDU is required; refresh the inbox", "invalid_identity", 0);
         return 64;
     }
-    struct termios old;
-    int fd = serial_open(dev, &old);
+    struct serial_state serial;
+    int fd = serial_open(dev, &serial, operation_deadline, NULL);
+    if (fd == VT_LOCK_FAILED) { json_error("modem lock unavailable before deadline"); return 75; }
     if (fd < 0) { delete_result(0, id, strerror(errno), "device_error", 0); return 1; }
     char *buf = calloc(1, IO_BUF);
-    if (!buf) { serial_close(fd, &old); json_error("out of memory"); return 1; }
+    if (!buf) { serial_close(fd, &serial); json_error("out of memory"); return 1; }
     int rc = 2, unknown = 0;
     const char *error = "SMS setup failed", *code = "setup_failed";
     if (setup_sms(fd, buf) < 0) goto done;
@@ -770,14 +695,18 @@ static int delete_sms(const char *dev, int id, const char *expected)
     char *save = NULL;
     for (char *line = strtok_r(buf, "\r\n", &save); line; line = strtok_r(NULL, "\r\n", &save)) {
         while (*line == ' ' || *line == '\t') line++;
-        if (!strncmp(line, "+CMGR:", 6)) { header = 1; continue; }
-        if (!header || !*line) continue;
+        if (!strncmp(line, "+CMGR:", 6)) {
+            if (header) { matches = 0; break; }
+            header = 1;
+            continue;
+        }
+        if (!header || !*line || matches) continue;
         uint8_t actual[MAX_PDU_BYTES];
         int n = hex_decode(line, actual, sizeof(actual));
-        if (n < 0) continue;
-        int en = hex_decode(expected, expected_bytes, sizeof(expected_bytes));
+        /* Require the immediate PDU. Never skip an intervening +CMT
+         * notification and compare its unrelated payload instead. */
         matches = n == en && !memcmp(actual, expected_bytes, (size_t)n);
-        break;
+        if (!matches) break;
     }
     error = "The SMS slot has changed; refresh the inbox before deleting";
     code = "message_changed";
@@ -792,7 +721,7 @@ static int delete_sms(const char *dev, int id, const char *expected)
     }
     rc = 0; error = NULL; code = NULL;
 done:
-    serial_close(fd, &old);
+    serial_close(fd, &serial);
     free(buf);
     delete_result(rc == 0, id, error, code, unknown);
     return rc;
@@ -809,8 +738,12 @@ static int has_cmgs_reference(const char *buf)
     for (const char *p = buf; *p; p++) {
         if ((p == buf || p[-1] == '\r' || p[-1] == '\n') && !strncmp(p, "+CMGS:", 6)) {
             p += 6;
-            while (*p == ' ') p++;
-            if (isdigit((unsigned char)*p)) return 1;
+            p += strspn(p, " \t");
+            size_t digits = strspn(p, "0123456789");
+            if (!digits || digits > 3 || strtoul(p, NULL, 10) > 255) return 0;
+            p += digits;
+            p += strspn(p, " \t");
+            return *p == '\r' || *p == '\n' || *p == ',';
         }
     }
     return 0;
@@ -828,7 +761,7 @@ static int send_pdu(int fd, const uint8_t *pdu, size_t pdu_len, char *buf, int *
     /* Keep a short cancellation budget if the modem is left at its input prompt. */
     long long prompt_deadline = command_deadline(5000);
     if (prompt_deadline > operation_deadline - 100) prompt_deadline = operation_deadline - 100;
-    tcflush(fd, TCIFLUSH);
+    if (tcflush(fd, TCIFLUSH) < 0) return -1;
     if (write_all(fd, tx, (size_t)n, prompt_deadline) < 0) return -1;
     int rr = read_until(fd, buf, IO_BUF, 1, prompt_deadline);
     if (rr < 0) { if (rr != -2) cancel_sms_input(fd); return rr; }
@@ -978,8 +911,13 @@ static int send_sms(const char *dev, const char *phone, const char *text)
     }
     int confirmed = 0, unknown = 0, rc = 2;
     const char *error = "SMS setup failed";
-    struct termios old;
-    int fd = serial_open(dev, &old);
+    struct serial_state serial;
+    int fd = serial_open(dev, &serial, operation_deadline, NULL);
+    if (fd == VT_LOCK_FAILED) {
+        free(cps.v); free(gs.v);
+        json_error("modem lock unavailable before deadline");
+        return 75;
+    }
     char *buf = NULL;
     if (fd < 0) { error = "Cannot open modem"; goto done; }
     buf = calloc(1, IO_BUF);
@@ -999,16 +937,68 @@ static int send_sms(const char *dev, const char *phone, const char *text)
     }
     rc = 0; error = NULL;
 done:
-    if (fd >= 0) serial_close(fd, &old);
+    if (fd >= 0) serial_close(fd, &serial);
     free(buf); free(cps.v); free(gs.v);
     send_result(total, confirmed, rc ? confirmed + 1 : 0, unknown,
                 gsm ? "GSM-7" : "UCS-2", error);
     return rc;
 }
 
+/* Neither outgoing text nor incoming PDUs belong in process arguments.
+ * send-stdin: phone, LF, UTF-8 until EOF (preserve all body newlines).
+ * delete-stdin: expected hex PDU until EOF, no newline. Wait without a lock. */
+static int private_input(const char *dev, int delete_id)
+{
+    const size_t capacity = delete_id >= 0 ? MAX_PDU_BYTES * 2 + 1 : 21 + 1 + MAX_TEXT_BYTES;
+    char *data = malloc(capacity);
+    if (!data) { json_error("out of memory"); return 1; }
+    size_t used = 0;
+    int flags = fcntl(STDIN_FILENO, F_GETFL);
+    int rc = 1;
+    const char *error = "cannot read SMS input";
+    if (flags < 0 || fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK) < 0) goto done;
+    for (;;) {
+        long long remain = operation_deadline - now_ms();
+        struct pollfd pfd = { .fd = STDIN_FILENO, .events = POLLIN };
+        int pr = remain > 0 ? poll(&pfd, 1, (int)remain) : 0;
+        if (pr < 0 && errno == EINTR) continue;
+        if (!pr) { error = "SMS input timeout"; rc = 75; break; }
+        if (pr < 0 || !(pfd.revents & (POLLIN | POLLHUP))) break;
+        ssize_t n = read(STDIN_FILENO, data + used, capacity - used);
+        if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+        if (n < 0) break;
+        if (!n) { error = NULL; break; }
+        if (memchr(data + used, 0, (size_t)n) || used + (size_t)n >= capacity) {
+            error = "invalid or oversized SMS input";
+            rc = 64;
+            break;
+        }
+        used += (size_t)n;
+    }
+    if (fcntl(STDIN_FILENO, F_SETFL, flags) < 0) error = "cannot restore SMS input flags";
+    if (!error && delete_id >= 0) {
+        data[used] = 0;
+        rc = delete_sms(dev, delete_id, data);
+    } else if (!error) {
+        char *sep = memchr(data, '\n', used);
+        if (!sep || sep == data || sep - data > 21) {
+            error = "missing or invalid SMS recipient";
+            rc = 64;
+        } else {
+            *sep = 0;
+            data[used] = 0;
+            rc = send_sms(dev, data, sep + 1);
+        }
+    }
+done:
+    free(data);
+    if (error) json_error(error);
+    return rc;
+}
+
 static void usage(const char *p)
 {
-    fprintf(stderr, "usage: %s [-d device] [-t total_timeout_ms] list | list-forward | delete <id> <expected_pdu> | send <phone> <text>\n", p);
+    fprintf(stderr, "usage: %s [-d device] [-t total_timeout_ms] list | list-forward | delete <id> <expected_pdu> | delete-stdin <id> | send <phone> <text> | send-stdin\n", p);
 }
 
 int main(int argc, char **argv)
@@ -1033,12 +1023,15 @@ int main(int argc, char **argv)
     int notify = !strcmp(argv[a], "list-forward");
     int is_send = !strcmp(argv[a], "send"), is_list = notify || !strcmp(argv[a], "list");
     int is_delete = !strcmp(argv[a], "delete");
-    if ((is_send && a + 3 != argc) || (is_list && a + 1 != argc) ||
-        (is_delete && a + 3 != argc) || (!is_send && !is_list && !is_delete)) {
+    int send_input = !strcmp(argv[a], "send-stdin");
+    int delete_input = !strcmp(argv[a], "delete-stdin");
+    if (((is_send || is_delete) && a + 3 != argc) ||
+        ((is_list || send_input) && a + 1 != argc) || (delete_input && a + 2 != argc) ||
+        (!is_send && !is_list && !is_delete && !send_input && !delete_input)) {
         json_error("invalid arguments; delete requires the expected PDU"); usage(argv[0]); return 64;
     }
     long id = 0;
-    if (is_delete) {
+    if (is_delete || delete_input) {
         char *end = NULL;
         errno = 0;
         id = strtol(argv[a + 1], &end, 10);
@@ -1046,12 +1039,9 @@ int main(int argc, char **argv)
             json_error("invalid id"); return 64;
         }
     }
-    if (!timeout_ms) timeout_ms = is_send ? 240000 : 20000;
+    if (!timeout_ms) timeout_ms = (is_send || send_input) ? 240000 : 20000;
     operation_deadline = now_ms() + timeout_ms;
-    int lockfd = acquire_lock();
-    if (lockfd < 0) { json_error("modem lock unavailable before deadline"); return 75; }
-    int rc = is_send ? send_sms(dev, argv[a + 1], argv[a + 2]) :
+    if (send_input || delete_input) return private_input(dev, delete_input ? (int)id : -1);
+    return is_send ? send_sms(dev, argv[a + 1], argv[a + 2]) :
              is_delete ? delete_sms(dev, (int)id, argv[a + 2]) : list_sms(dev, notify);
-    close(lockfd);
-    return rc;
 }

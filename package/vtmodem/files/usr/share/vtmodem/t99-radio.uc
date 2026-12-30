@@ -84,15 +84,15 @@ function parse_cells(out) {
 		m = match(line, /^lte_tac:[ \t]*([0-9]{1,5})$/);
 		if (!secondary && m && +m[1] <= 65535)
 			result.tac = +m[1];
-		m = match(line, /^lte_tx_pwr:(-?[0-9]+(\.[0-9]+)?)dBm$/);
+		m = match(line, /^lte_tx_pwr:[ \t]*(-?[0-9]+(\.[0-9]+)?)[ \t]*dBm$/);
 		if (!secondary && m)
 			result.tx_power_dbm = +m[1];
-		m = match(line, /^lte_ant_rsrp:rx_diversity:[0-9]+[ \t]*\(([^)]*)\)$/);
+		m = match(line, /^lte_ant_rsrp:[ \t]*rx_diversity:[ \t]*[0-9]+[ \t]*\(([^)]*)\)$/);
 		if (!secondary && m) {
 			let antennas = [];
 			for (let value in split(m[1], ',')) {
-				let a = match(trim(value), /^(-?[0-9]+(\.[0-9]+)?)dBm$/);
-				push(antennas, a ? +a[1] : null);
+				let a = match(trim(value), /^(-?[0-9]+(\.[0-9]+)?)[ \t]*dBm$/);
+				push(antennas, a && +a[1] < 0 && +a[1] > -200 ? +a[1] : null);
 			}
 			result.antenna_rsrp_dbm = antennas;
 		}
@@ -104,17 +104,19 @@ function parse_cells(out) {
 		m = match(line, /(^|[ \t,])pci:[ \t]*([0-9]+)([ \t,]|$)/);
 		if (m && +m[2] <= 503)
 			cell.pci = +m[2];
-		m = match(line, /(^|[ \t,])lte_rsrp:(-?[0-9]+(\.[0-9]+)?)dBm([ \t,]|$)/);
-		if (m)
+		// Reject clearly invalid placeholders without clamping weak signals
+		// or converting valid zero SNR / negative SNR to an absent value.
+		m = match(line, /(^|[ \t,])lte_rsrp:[ \t]*(-?[0-9]+(\.[0-9]+)?)[ \t]*dBm([ \t,]|$)/);
+		if (m && +m[2] < 0 && +m[2] > -200)
 			cell.rsrp_dbm = +m[2];
-		m = match(line, /(^|[ \t,])rsrq:(-?[0-9]+(\.[0-9]+)?)dB([ \t,]|$)/);
-		if (m)
+		m = match(line, /(^|[ \t,])rsrq:[ \t]*(-?[0-9]+(\.[0-9]+)?)[ \t]*dB([ \t,]|$)/);
+		if (m && +m[2] > -100 && +m[2] < 100)
 			cell.rsrq_db = +m[2];
-		m = match(line, /(^|[ \t,])lte_rssi:(-?[0-9]+(\.[0-9]+)?)dBm([ \t,]|$)/);
-		if (m)
+		m = match(line, /(^|[ \t,])lte_rssi:[ \t]*(-?[0-9]+(\.[0-9]+)?)[ \t]*dBm([ \t,]|$)/);
+		if (m && +m[2] < 0 && +m[2] > -200)
 			cell.rssi_dbm = +m[2];
-		m = match(line, /(^|[ \t,])lte_snr:(-?[0-9]+(\.[0-9]+)?)dB([ \t,]|$)/);
-		if (m)
+		m = match(line, /(^|[ \t,])lte_snr:[ \t]*(-?[0-9]+(\.[0-9]+)?)[ \t]*dB([ \t,]|$)/);
+		if (m && +m[2] > -100 && +m[2] < 100)
 			cell.snr_db = +m[2];
 	}
 	return result;
@@ -133,10 +135,10 @@ function parse_iccid(out) {
 }
 
 // The caller supplies the bounded runner from the isolated status process.
-// Only verified read queries and the two supported AT device paths are used.
+// Wait for hotplug to resolve USB protocol 40, regardless of ttyUSB numbering.
 function t99_at_status(device, run) {
 	let result = { t99_temperature: null, t99_ca: null, t99_radio: null, t99_iccid: null };
-	if (device != '/dev/t99w175-at' && device != '/dev/ttyUSB2')
+	if (device !== '/dev/t99w175-at')
 		return result;
 	let queries = [
 		[ 't99_temperature', 'AT^TEMP?', parse_temperature ],

@@ -70,6 +70,7 @@ for VT_TEST in \
   scripts/tests/test-t99-qmi-lifecycle.py \
   scripts/tests/test-t99-qmi-hotplug.py \
   scripts/tests/test-t99-qmi-sysfs.py \
+  scripts/tests/test-vt-signal-check.py \
   scripts/tests/test-vtmodem-c.py \
   scripts/tests/test-vtmodem-root.py \
   scripts/tests/test-vt-image.py \

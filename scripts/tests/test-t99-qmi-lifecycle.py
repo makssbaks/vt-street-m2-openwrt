@@ -26,6 +26,9 @@ elif any(x.startswith('--wda-set-data-format') for x in a):
  if scenario in ('raw_already','raw_mismatch'): sys.exit(1)
 elif '--nas-get-serving-system' in a:
  print("Registration state: 'registered'")
+ if scenario=='detached_ps':
+  print("   PS:    'attached'" if (root/'nas').exists() else "   PS:    'detached'")
+  (root/'nas').touch()
  if scenario=='failed_nas' and not (root/'nas').exists():
   (root/'nas').touch()
   sys.exit(1)
@@ -114,7 +117,7 @@ def run_setup(scenario, pdp, success):
         assert (p.returncode == 0) == success, (scenario, pdp, trace, p.stderr)
         if success:
             assert trace.count('UP modem') == 1, trace
-            if scenario == 'failed_nas':
+            if scenario in ('failed_nas', 'detached_ps'):
                 assert trace.count('--nas-get-serving-system') == 2, trace
             if scenario in ('late_dns', 'late_settings', 'missing_dns', 'no_gateway'):
                 assert trace.count('--wds-get-current-settings') == 2, trace
@@ -225,6 +228,7 @@ run_setup('invalid_ip','ip',False)
 run_setup('zero_mask','ip',False)
 for case in ('failed_nas','late_dns','late_settings','missing_dns','no_gateway','custom'):
     run_setup(case,'ip',True)
+run_setup('detached_ps','ip',True)
 run_setup('raw_already','ip',True)
 run_setup('raw_mismatch','ip',False)
 cleanup_checks()

@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(prefix='vt-traffic-service-test-') as work:
         assert predicate(), why
 
     def remap(source):
-        return (source.replace('/var/run/vtmodem-traffic', str(state))
+        return (source.replace('/tmp/run/vtmodem-traffic', str(state))
                 .replace('/etc/vtmodem', str(data))
                 .replace('/usr/bin/vt-traffic-db', str(commands / 'vt-traffic-db'))
                 .replace('/usr/sbin/vnstatd', str(commands / 'vnstatd'))

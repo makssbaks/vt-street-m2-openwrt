@@ -9,7 +9,7 @@ const REPORT = CACHE_DIR + '/telegram-report.json';
 
 function valid_proxy(v) {
 	if (v === '') return true;
-	if (type(v) != 'string') return false;
+	if (type(v) != 'string' || index(v, chr(0)) >= 0) return false;
 	let m = match(v, /^(socks5h|http):\/\/([0-9]{1,3}(\.[0-9]{1,3}){3}):([1-9][0-9]{0,4})$/);
 	if (!m || +m[4] > 65535) return false;
 	for (let octet in split(m[2], '.'))
@@ -17,11 +17,11 @@ function valid_proxy(v) {
 	return true;
 }
 function valid_account(c) {
-	return c?.enabled === true && type(c.token) == 'string' &&
+	return c?.enabled === true && type(c.token) == 'string' && index(c.token, chr(0)) < 0 &&
 		match(c.token, /^[1-9][0-9]{4,15}:[A-Za-z0-9_-]{20,128}$/) != null &&
-		type(c.chat) == 'string' && match(c.chat, /^-?[1-9][0-9]{0,18}$/) != null &&
-		type(c.sim) == 'string' && match(c.sim, /^[0-9]{19,20}$/) != null &&
-		type(c.revision) == 'string' && match(c.revision, /^[0-9a-f-]{36}$/) != null && valid_proxy(c.proxy);
+		type(c.chat) == 'string' && index(c.chat, chr(0)) < 0 && match(c.chat, /^-?[1-9][0-9]{0,18}$/) != null &&
+		type(c.sim) == 'string' && index(c.sim, chr(0)) < 0 && match(c.sim, /^[0-9]{19,20}$/) != null &&
+		type(c.revision) == 'string' && index(c.revision, chr(0)) < 0 && match(c.revision, /^[0-9a-f-]{36}$/) != null && valid_proxy(c.proxy);
 }
 function account() {
 	if (lstat(private_dir)?.type != 'directory' || lstat(settings)?.type != 'file') return null;
@@ -54,7 +54,10 @@ function configure(args, old, revision, status) {
 }
 function telegram_save(args) {
 	let lock = open(CACHE_DIR + '/telegram.lock', 'w');
-	if (!lock || !lock.lock('xn')) return { ok: false, error: 'busy' };
+	if (!lock || !lock.lock('xn')) {
+		if (lock) lock.close();
+		return { ok: false, error: 'busy' };
+	}
 	let revision = trim(readfile('/proc/sys/kernel/random/uuid') ?? '');
 	let c = configure(args, account(), revision, args.enabled ? cached_status() : null);
 	if (c.error) { lock.close(); return { ok: false, error: c.error }; }

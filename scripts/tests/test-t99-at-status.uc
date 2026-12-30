@@ -12,7 +12,7 @@ let replies = {
 };
 function success(argv, timeout_ms) {
 	assert(argv[0] == '/usr/bin/vt-at' && argv[1] == '-t' && argv[2] == '3000', 'Bounded vt-at invocation');
-	assert(argv[3] == '/dev/t99w175-at' || argv[3] == '/dev/ttyUSB2', 'Known AT port');
+	assert(argv[3] == '/dev/t99w175-at', 'Use the hotplug alias exclusively');
 	assert(length(argv) == 5 && timeout_ms == 3500, 'Outer deadline and single query');
 	assert(replies[argv[4]] != null, 'Only verified read queries');
 	push(calls, argv[4]);
@@ -26,7 +26,7 @@ assert(result.t99_temperature.tsens_c == 29, 'Temperature forwarded');
 assert(length(result.t99_ca) == 2 && result.t99_ca[1].band == 1, 'CA forwarded');
 assert(result.t99_radio.cells[0].pci == 213, 'Cell details forwarded');
 
-result = t99_at_status('/dev/ttyUSB2', function(argv, timeout_ms) {
+result = t99_at_status('/dev/t99w175-at', function(argv, timeout_ms) {
 	if (argv[4] == 'AT^CA_INFO?')
 		return { ok: false, output: replies[argv[4]] };
 	return success(argv, timeout_ms);
@@ -43,8 +43,10 @@ result = t99_at_status('/dev/t99w175-at', function(argv, timeout_ms) {
 assert(result.t99_temperature == null && length(result.t99_ca) == 2,
 	'One query exception preserves later readings');
 calls = [];
-result = t99_at_status('/dev/ttyACM0', success);
-assert(length(calls) == 0 && result.t99_radio == null, 'Other modems never queried');
+for (let port in ['/dev/ttyACM0', '/dev/ttyUSB2', '/dev/ttyUSB0', '', null]) {
+	result = t99_at_status(port, success);
+	assert(length(calls) == 0 && result.t99_radio == null, 'No fixed tty fallback, even when alias is absent');
+}
 
 assert(parse_iccid('AT+ICCID\r\nICCID: 0000000000000000001f\r\nOK\r\n') === '0000000000000000001', 'Keep leading zeroes and strip only final filler');
 assert(parse_iccid('ICCID: 89000000000000000010') === '89000000000000000010', 'Preserve all twenty decimal digits');

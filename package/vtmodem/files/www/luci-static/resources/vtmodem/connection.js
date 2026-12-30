@@ -29,7 +29,8 @@ function create() {
 		refresh.disabled = stopped || busy;
 	}
 	function summary(s) {
-		if (s.up) return _('Сессия передачи данных поднята. Доступность сайтов отдельно не проверялась.');
+		// connection_status reads only netifd. Do not mix it with an older NAS cache.
+		if (s.up) return _('Интерфейс modem активен. Регистрацию в сети и доступ в интернет эта проверка не подтверждает.');
 		if (s.pending) return _('Устанавливается соединение с оператором…');
 		return s.autostart ? _('Сессия не поднята. Ожидание модема или сети оператора.') : _('Мобильное соединение отключено.');
 	}
@@ -40,7 +41,7 @@ function create() {
 		return getState().then(function(s) {
 			if (stopped) return;
 			if (!validState(s)) throw new Error(s && s.error || _('Состояние соединения не прочитано.'));
-			supported = true; message(s.up ? 'success' : 'warning', summary(s));
+			supported = true; message(s.up ? 'info' : 'warning', summary(s));
 		}).catch(function(e) { if (!stopped) message('warning', String(e.message || e)); })
 		.finally(function() { requestPending = false; busy = false; sync(); });
 	}
@@ -53,8 +54,8 @@ function create() {
 			var done = action === 'disconnect' ? !s.up && !s.pending && !s.autostart :
 				s.up && (action === 'connect' || sawDown || s.session_key !== before.session_key);
 			if (done) {
-				message('success', action === 'disconnect' ? _('Мобильное соединение отключено. LAN и SMS не отключались.') :
-					_('Сессия передачи данных поднята. Проверьте открытие сайтов; ограничения оператора эта кнопка не снимает.'));
+				message(action === 'disconnect' ? 'success' : 'info', action === 'disconnect' ? _('Мобильное соединение отключено. LAN и SMS не отключались.') :
+					_('Интерфейс modem активен. Проверьте статус регистрации в разделе «Обзор» и доступ в интернет.'));
 				busy = false; sync(); return;
 			}
 			if (--remaining <= 0 || Date.now() >= deadline) {
@@ -99,7 +100,7 @@ function create() {
 					if (stopped) return;
 					if (!r || r.ok !== true) throw new Error(r && r.error || _('Ответ на команду не получен.'));
 					if (r.changed === false) {
-						message('success', _('Соединение уже в выбранном состоянии. ') + (validState(r.state) ? summary(r.state) : ''));
+						message('info', _('Интерфейс уже в выбранном состоянии. ') + (validState(r.state) ? summary(r.state) : ''));
 						busy = false; sync(); return;
 					}
 					observe(action, before, r.state);

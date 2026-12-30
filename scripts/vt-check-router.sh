@@ -73,7 +73,7 @@ printf("\nnav_ui=%s template_routes=%d legacy_views=%d explicit_self=%s\n",
 printf("map_code=%s station_button=%s map_button=%s\n", flag(index(status, "4cells.ru") >= 0),
 	flag(index(status, "vt-station-button") >= 0), flag(index(status, "vt-map-button") >= 0));
 
-let cache = data("/var/run/vtmodem/status.json");
+let cache = data("/tmp/run/vtmodem/status.json");
 let s = obj(cache.status), sources = obj(cache.sources);
 let t = clock(true), now = t[0] * 1000 + int(t[1] / 1000000);
 function freshness(src, limit) {

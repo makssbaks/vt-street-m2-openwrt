@@ -12,8 +12,9 @@ import { traffic_status, traffic_confirm_time } from '/usr/share/vtmodem/traffic
 function shellquote(s) { return `'${replace(s ?? '', "'", "'\\''")}'`; }
 function diagnostic(args) {
 	let m = detect_modem(), now = monotonic_ms(), file = CACHE_DIR + '/diagnostic.json';
-	if (m?.type != 't99w175' || args.confirm !== true ||
-		index(['scan','recover'], args.action) < 0 || args.generation != m.generation)
+	if (m?.type != 't99w175' || m.control_device != '/dev/cdc-wdm0' || type(args) != 'object' || args.confirm !== true ||
+		type(args.action) != 'string' || index(['scan','recover'], args.action) < 0 ||
+		type(args.generation) != 'string' || !length(args.generation) || args.generation !== m.generation)
 		return { ok: false, error: 'Invalid request or modem changed' };
 	let previous = read_json(file);
 	if (previous && now - previous.start < (previous.done ? 30000 : 150000))
@@ -23,17 +24,26 @@ function diagnostic(args) {
 }
 
 function radio_call(m, args) {
-	if (!m || m.type != 't99w175')
+	if (!m || m.type != 't99w175' || m.at_port !== '/dev/t99w175-at')
 		return { ok: false, supported: false, changed: false, verified: false,
 			error: 'Radio controls require a connected T99W175 modem' };
-	let changing = args.action != 'status';
-	if (changing && (args.confirm !== true || type(args.action) != 'string' ||
+	let changing = args?.action !== 'status';
+	if (changing && (type(args) != 'object' || args.confirm !== true || type(args.action) != 'string' ||
 		index([ 'mode', 'bands', 'priority', 'lock', 'unlock' ], args.action) < 0 ||
-		type(args.value) != 'string' || length(args.value) > 1024 ||
-		type(args.expected) != 'string' || !length(args.expected) || length(args.expected) > 8192))
+		type(args.value) != 'string' || length(args.value) > 256 || index(args.value, '\x00') >= 0 ||
+		(args.action == 'unlock' ? length(args.value) != 0 : !match(args.value, /^[0-9]+(,[0-9]+)*$/)) ||
+		type(args.expected) != 'string' || !length(args.expected) || length(args.expected) > 8192 ||
+		index(args.expected, '\x00') >= 0))
 		return { ok: false, supported: true, changed: false, verified: false,
 			error: 'Read current settings and confirm a valid change first' };
-	let fd = popen(`/usr/libexec/vtmodem-radio ${shellquote(m.at_port)} ${shellquote(sprintf('%J', args))} 2>/dev/null`);
+	// Pass only known fields to the isolated worker. Match its encoded
+	// argument cap as JSON escaping can increase the original string length.
+	args = changing ? { action: args.action, value: args.value, expected: args.expected, confirm: true }
+		: { action: 'status' };
+	let encoded = sprintf('%J', args);
+	if (length(encoded) > 16384)
+		return { ok: false, supported: true, changed: false, verified: false, error: 'Radio request too large' };
+	let fd = popen(`/usr/libexec/vtmodem-radio ${shellquote(m.at_port)} ${shellquote(encoded)} 2>/dev/null`);
 	if (!fd)
 		return { ok: false, supported: true, changed: false, verified: false,
 			error: 'Unable to start radio helper' };
@@ -53,12 +63,19 @@ function radio_call(m, args) {
 
 
 function connection_call(args) {
-	if (type(args) != 'object' || index(['status', 'connect', 'disconnect', 'reconnect'], args.action) < 0 ||
+	if (type(args) != 'object' || type(args.action) != 'string' ||
+		index(['status', 'connect', 'disconnect', 'reconnect'], args.action) < 0 ||
 		(args.action != 'status' && (args.confirm !== true || type(args.expected) != 'string' ||
-		 !length(args.expected) || length(args.expected) > 4096 || type(args.request_id) != 'string' ||
+		 !length(args.expected) || length(args.expected) > 4096 || index(args.expected, '\x00') >= 0 ||
+		 type(args.request_id) != 'string' || length(args.request_id) != 32 ||
 		 !match(args.request_id, /^[0-9a-f]{32}$/))))
 		return { ok: false, accepted: false, error: 'Invalid or unconfirmed connection action' };
-	let fd = popen(`/usr/libexec/vtmodem-connection ${shellquote(sprintf('%J', args))} 2>/dev/null`);
+	args = args.action == 'status' ? { action: 'status' } :
+		{ action: args.action, request_id: args.request_id, expected: args.expected, confirm: true };
+	let encoded = sprintf('%J', args);
+	if (length(encoded) > 8192)
+		return { ok: false, accepted: false, error: 'Connection request too large' };
+	let fd = popen(`/usr/libexec/vtmodem-connection ${shellquote(encoded)} 2>/dev/null`);
 	if (!fd) return { ok: false, accepted: false, error: 'Unable to start connection helper' };
 	let out = fd.read(16385) ?? '';
 	let rc = fd.close();

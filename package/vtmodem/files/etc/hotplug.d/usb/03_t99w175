@@ -37,16 +37,16 @@ ensure_drivers()
 
 ensure_dynamic_id()
 {
-	IDFILE="/sys/bus/usb-serial/drivers/option1/new_id"
-	[ -w "$IDFILE" ] || {
-		log "ERROR: option1/new_id unavailable"
-		return 1
-	}
-
-	echo "05c6 9025" >"$IDFILE" 2>/dev/null || {
-		[ -e /sys/class/tty/ttyUSB0 ] || return 1
-	}
-	return 0
+	local IDFILE=/sys/bus/usb-serial/drivers/option1/new_id
+	# Do not re-register an already bound product on every hotplug event.
+	# An arbitrary ttyUSB0 may be a diagnostic port or another USB device.
+	[ -z "$(find_tty_by_protocol 40)" ] || return 0
+	if [ -w "$IDFILE" ] && echo "05c6 9025" >"$IDFILE" 2>/dev/null; then
+		return 0
+	fi
+	# A parallel kernel bind may have completed during the write.
+	[ -z "$(find_tty_by_protocol 40)" ] || return 0
+	return 1
 }
 
 unbind_adb()
@@ -97,17 +97,29 @@ find_tty_by_protocol()
 	return 1
 }
 
+update_alias()
+{
+	local path="$1" target="$2" tmp="$1.new.$$"
+	if [ -z "$target" ]; then
+		rm -f "$path"
+		return
+	fi
+	[ "$(readlink "$path" 2>/dev/null)" != "$target" ] || return 0
+	# Same devtmpfs directory. Keep the old symlink until the new one exists.
+	rm -f "$tmp" && ln -s "$target" "$tmp" && mv -f "$tmp" "$path" && return 0
+	rm -f "$tmp"
+	return 1
+}
+
 make_aliases()
 {
-	DIAG="$(find_tty_by_protocol 30)"
-	AT="$(find_tty_by_protocol 40)"
-	NMEA="$(find_tty_by_protocol 60)"
-
-	remove_aliases
-	[ -n "$DIAG" ] && ln -s "$DIAG" /dev/t99w175-diag
-	[ -n "$AT" ]   && ln -s "$AT"   /dev/t99w175-at
-	[ -n "$NMEA" ] && ln -s "$NMEA" /dev/t99w175-nmea
-	[ -n "$AT" ]
+	local diag at nmea
+	diag="$(find_tty_by_protocol 30)"
+	at="$(find_tty_by_protocol 40)"
+	nmea="$(find_tty_by_protocol 60)"
+	update_alias /dev/t99w175-diag "$diag" || return 1
+	update_alias /dev/t99w175-nmea "$nmea" || return 1
+	update_alias /dev/t99w175-at "$at" && [ -n "$at" ]
 }
 
 ready_state()
@@ -238,10 +250,9 @@ main()
 		log "ERROR: required USB drivers unavailable"
 		exit 1
 	}
-	ensure_dynamic_id || {
-		log "ERROR: failed to register 05c6:9025 with option"
-		exit 1
-	}
+	# A duplicate new_id can fail before the bound tty appears. Keep the
+	# bounded readiness loop below as the authority for successful binding.
+	ensure_dynamic_id || log "waiting for option to finish binding 05c6:9025"
 
 	stable=0
 	n=0
@@ -249,8 +260,7 @@ main()
 		MODEM="$(find_modem)"
 		[ -n "$MODEM" ] || break
 		unbind_adb "$MODEM"
-		make_aliases >/dev/null 2>&1
-		if ready_state "$MODEM"; then
+		if make_aliases >/dev/null 2>&1 && ready_state "$MODEM"; then
 			stable=$((stable + 1))
 		else
 			stable=0

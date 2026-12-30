@@ -5,14 +5,12 @@ import { run_command } from './qmi.uc';
 import { valid_interface, modem_interface, parse_vnstat, monotonic_ms, clock_state } from './traffic.uc';
 
 const CONFIG = '/etc/vtmodem/vnstat.conf';
-const STATE = '/var/run/vtmodem-traffic';
+const STATE = '/tmp/run/vtmodem-traffic';
 const DATA = '/etc/vtmodem/traffic';
 
 function atomic_text(path, value) {
 	let temp = path + '.new';
-	if (!writefile(temp, value)) return false;
-	chmod(temp, 0600);
-	return rename(temp, path);
+	return writefile(temp, value) === length(value) && chmod(temp, 0600) && rename(temp, path);
 }
 
 function enrolled_interfaces() {

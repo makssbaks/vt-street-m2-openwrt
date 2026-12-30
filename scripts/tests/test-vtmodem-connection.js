@@ -30,6 +30,12 @@ async function flush(){for(let i=0;i<40;i++)await Promise.resolve();}
  const cancelled=button(h.modal(),'Подтвердить');
  await button(h.modal(),'Отмена').attrs.click();await cancelled.attrs.click();
  assert.equal(h.calls.length,1,'Cancelled confirmation cannot later execute stale action');
+ h=harness();h.panel.update({type:'t99w175',serving:{'Registration state':'registration-denied'}});
+ await button(h.panel.node,'Проверить соединение').attrs.click();
+ assert.match(h.panel.node.textContent,/Интерфейс modem активен/);
+ assert.match(h.panel.node.textContent,/не подтверждает/);
+ assert.doesNotMatch(h.panel.node.textContent,/Сессия передачи данных поднята/);
+ assert(!button(h.panel.node,'Переподключить').disabled);
  h=harness({},false);await button(h.panel.node,'Переподключить').attrs.click();
  assert.equal(h.calls.length,0,'Read-only users cannot write');assert(button(h.panel.node,'Включить интернет').disabled);
  let resolve; h=harness({connection_action:()=>new Promise(r=>resolve=r)});
@@ -40,7 +46,7 @@ async function flush(){for(let i=0;i<40;i++)await Promise.resolve();}
  assert.equal(h.calls[1].args[0],'reconnect');assert.equal(h.calls[1].args[1],'initial-token');assert.equal(h.calls[1].args[3],true);
  assert.match(h.calls[1].args[2],/^[0-9a-f]{32}$/);
  resolve({ok:true,changed:true,state:state({session_key:'two'})});await changing;
- assert.match(h.panel.node.textContent,/Проверьте открытие сайтов/);assert.equal(h.timers.size,0);
+ assert.match(h.panel.node.textContent,/Проверьте статус регистрации/);assert.equal(h.timers.size,0);
  assert(!button(h.panel.node,'Переподключить').disabled);
  // Lost action replies never cause a second mutation and do not report success.
  h=harness({connection_action:()=>new Error('lost reply')});

@@ -122,20 +122,49 @@ function bandName(v) {
 	return band === '-' ? '-' : 'B' + band;
 }
 
+function primaryCell(at) {
+	return (Array.isArray(at.cells) && at.cells.find(function(c) { return c && c.role === 'primary'; })) || null;
+}
+
+// AT, serving system and location come from independent requests. A valid
+// age alone does not establish that they describe the same serving cell.
+function disagree(net, loc, at) {
+	function different(a, b) { return a != null && b != null && a !== b; }
+	function otherNetwork(a, b) {
+		return different(a.MCC, b.MCC) || (a.MNC != null && b.MNC != null && Number(a.MNC) !== Number(b.MNC));
+	}
+	var main = primaryCell(at) || {};
+	return different(net.rat, loc.rat) || otherNetwork(net, loc) || otherNetwork(net, at) || otherNetwork(loc, at) ||
+		different(net.id, loc.id) || different(net.id, at.cell_id) || different(loc.id, at.cell_id) ||
+		different(net.area, loc.area) || different(net.area, at.tac) || different(loc.area, at.tac) ||
+		different(loc.code, main.pci) || different(loc.channel, main.earfcn);
+}
+
 // AT^DEBUG? measurements and AT^CA_INFO? carrier lists are independent of
 // activation. Only one QMI CPHY sample can supply both PCC and active SCCs.
 function carrierReadings(s) {
 	var rf = record(s.qmi_radio), net = record(s.serving), loc = record(s.location);
-	var cells = record(s.t99_radio).cells, src = sourceInfo(s, 'qmi_radio');
-	var primary = Array.isArray(cells) && cells.find(function(c) { return c.role === 'primary'; });
+	var debug = record(s.t99_radio), src = sourceInfo(s, 'qmi_radio');
+	var primary = primaryCell(debug);
 	var info = { radio: primary || rf, summary: _('Нет данных'), states: '-', at: '-' };
 	function stamp(source) {
 		return Number.isFinite(source.updated_at) ? ' · ' + new Date(source.updated_at * 1000).toLocaleTimeString() : '';
 	}
+	if (disagree(net, loc, debug))
+		return { radio: {}, summary: _('Сота изменилась, ожидаем замер'), states: '-', at: '-', conflict: true };
+	// The collector may already have discarded the old SCC list. Its
+	// accompanying PCC must not supply the band of the new cell either.
+	if (!primary && ((loc.channel != null && rf.earfcn != null && loc.channel !== rf.earfcn) ||
+		(loc.code != null && rf.pci != null && loc.code !== rf.pci))) {
+		info.radio = {};
+		info.summary = _('Сота изменилась, ожидаем замер');
+		return info;
+	}
 	if (net.rat === 'none' || net['Registration state'] && net['Registration state'] !== 'registered')
 		return info;
 	var at = sourceInfo(s, 't99_ca');
-	if (Array.isArray(s.t99_ca) && s.t99_ca.length && !(at.age_seconds > 40)) {
+	if (Array.isArray(s.t99_ca) && s.t99_ca.length && !(at.age_seconds > 40) &&
+		s.t99_ca.every(function(c) { return c && typeof c.role === 'string'; })) {
 		info.at = s.t99_ca.map(function(c) {
 			return text(c.role).toUpperCase() + ' ' + bandName(c.band) + ' / ' + measurement(c.bandwidth_mhz, 'MHz');
 		}).join(' · ') + stamp(at);
@@ -143,10 +172,13 @@ function carrierReadings(s) {
 	}
 	if (net.rat !== 'lte' || net['Registration state'] !== 'registered' ||
 		!Number.isFinite(src.age_seconds) || src.age_seconds < 0 || src.age_seconds > 40 ||
-		!Array.isArray(rf.secondary) || !Number.isFinite(rf.band)) return info;
+		!Array.isArray(rf.secondary) || !Number.isFinite(rf.band) ||
+		!rf.secondary.every(function(c) { return c && ['activated','deactivated','deconfigured'].includes(c.state) &&
+			(c.state === 'deconfigured' || Number.isFinite(c.band)); })) return info;
 	// A new serving cell can arrive between two 30-second CPHY samples.
 	if ((primary && (primary.band !== rf.band || primary.earfcn !== rf.earfcn || primary.pci !== rf.pci)) ||
 		(loc.rat && (loc.rat !== 'lte' || loc.channel !== rf.earfcn || (loc.code != null && loc.code !== rf.pci)))) {
+		if (!primary) info.radio = {};
 		info.summary = _('Сота изменилась, ожидаем замер');
 		return info;
 	}
@@ -171,7 +203,7 @@ function antennaSignal(values) {
 }
 
 function carrierTable(cells) {
-	if (!Array.isArray(cells) || !cells.length)
+	if (!Array.isArray(cells) || !cells.length || !cells.every(function(c) { return c && typeof c.role === 'string'; }))
 		return E('p', {}, [ _('Измерения несущих недоступны') ]);
 
 	var labels = [ _('Несущая'), _('Диапазон'), _('Ширина канала'), _('EARFCN'), _('PCI'),
@@ -216,9 +248,33 @@ function record(v) {
 	return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
 }
 
+function noService(net) {
+	return net.rat === 'none' || ['none', 'no-service', 'power-save'].includes(net.Status);
+}
+
+// The netifd interface may remain up after the modem has lost registration.
+// Use only the NAS and interface samples from this same fresh cache snapshot.
+function packetConflict(s) {
+	var t = record(s.telemetry), net = record(s.serving);
+	function fresh(key, limit) {
+		var m = sourceInfo(s, key);
+		return m.stale === false && !m.error && Number.isFinite(m.age_seconds) &&
+			m.age_seconds >= 0 && m.age_seconds <= limit;
+	}
+	if (s.type !== 't99w175' || !s.present || t.stale !== false || t.busy || t.error ||
+		record(s.t99_session).up !== true || !fresh('serving', 20) || !fresh('t99_session', 15)) return '';
+	if (net['Registration state'] === 'registration-denied') return _('Регистрация отклонена');
+	if (net.Forbidden === 'yes') return _('Сеть недоступна для регистрации');
+	if (noService(net) ||
+		['not-registered','not-registered-searching'].includes(net['Registration state']))
+		return _('Нет регистрации в сети');
+	if (net.PS === 'detached') return _('Нет подключения к пакетной сети');
+	return '';
+}
+
 function sessionState(session) {
 	if (session.up === true)
-		return _('Подключено');
+		return _('Интерфейс активен');
 	if (session.available === false)
 		return _('Недоступно');
 	if (session.pending === true)
@@ -320,13 +376,13 @@ function servingCell(s) {
 	var state = net['Registration state'];
 	// A fresh negative NAS result wins. When NAS is unavailable, CEREG
 	// confirms LTE registration only, never a 3G cell or the home PLMN.
-	if (net.rat === 'none' || (state && state !== 'registered')) return null;
+	if (noService(net) || net.Forbidden === 'yes' || (state && state !== 'registered')) return null;
 	if (!state && !(recent('registration', 35) && /^[15]$/.test(csv(s.registration)[1]))) return null;
 	var rat = net.rat || loc.rat || (at.cell_id != null ? 'lte' : '');
 	var lte = rat === 'lte';
 	if (!lte && (rat !== 'umts' || !state)) return null;
 	if (!lte) at = {};
-	var primary = (Array.isArray(at.cells) && at.cells.find(function(c) { return c && c.role === 'primary'; })) || {};
+	var primary = primaryCell(at) || {};
 	function different(a, b) { return a != null && b != null && a !== b; }
 	function valid(n, max) { return Number.isInteger(n) && n >= 0 && n <= max; }
 	function network(x) {
@@ -338,10 +394,7 @@ function servingCell(s) {
 	if (!plmn || [net, loc, at].some(function(x) {
 		return (x.MCC != null || x.MNC != null) && network(x) !== plmn;
 	})) return null;
-	if (different(loc.rat, rat) || different(loc.id, at.cell_id) || different(loc.area, at.tac) ||
-		different(net.id, loc.id) || different(net.id, at.cell_id) ||
-		different(net.area, loc.area) || different(net.area, at.tac) ||
-		different(loc.code, primary.pci) || different(loc.channel, primary.earfcn)) return null;
+	if (different(loc.rat, rat) || disagree(net, loc, at)) return null;
 
 	var qmi = loc.rat === rat && (loc.id != null || (!lte && loc.short_id != null && net.id == null));
 	var id = qmi ? (loc.id != null ? loc.id : loc.short_id) : at.cell_id != null ? at.cell_id : net.id;
@@ -437,11 +490,10 @@ function stationButton(s) {
 	]);
 }
 
-function networkHeader(s, net, ca, umts, session) {
-	var sig = record(s.qmi_signal), loc = record(s.location);
+function networkHeader(s, net, ca, umts, session, sig, loc) {
 	var strength = umts ? level('RSCP', loc.RSCP != null ? loc.RSCP : sig.rscp_dbm) :
 		level('RSRP', measurement(sig.rsrp_dbm, 'dBm', rsrp(s.cesq)));
-	var registered = net['Registration state'] === 'registered';
+	var registered = net['Registration state'] === 'registered' && net.Forbidden !== 'yes' && !noService(net);
 	var color = strength == null ? '#859199' : strength < 25 ? '#dd6557' : strength < 50 ? '#dc972e' : '#119d88';
 	var technology = umts ? '3G · UMTS' : net.rat === 'lte' ? '4G · LTE' : '';
 	var band = registered && ca && ca.radio.band ? bandName(ca.radio.band) : '';
@@ -510,6 +562,10 @@ function networkLabel(plmn) {
 	return name ? name + ' · ' + plmn : plmn || '-';
 }
 
+function canWrite() {
+	return typeof L !== 'undefined' && L.hasViewPermission() === true;
+}
+
 function diagnosticPanel(s, refresh) {
 	var d = record(s.diagnostic), note = E('p', { 'role': 'status' });
 	function button(action, title, prompt) {
@@ -524,14 +580,17 @@ function diagnosticPanel(s, refresh) {
 			}).catch(function() { note.textContent = _('Проверьте статус перед повторной попыткой.'); });
 		} }, [ title ]);
 	}
-	var items = [ E('h3', {}, [ _('Диагностика T99W175') ]),
+	var items = [ E('h3', {}, [ _('Диагностика T99W175') ]) ];
+	if (canWrite()) items.push(
 		E('p', {}, [ _('Доступно при отключённой передаче данных. Опрос и SMS могут задержаться до двух минут.') ]),
 		button('scan', _('Найти сети'), _('Запустить поиск операторов без смены режима?')), ' ',
-		button('recover', _('Восстановить NAS'), _('При подтверждённом исчерпании клиентов NAS перезапустить только модем? Связь временно прервётся.')), note ];
+		button('recover', _('Восстановить NAS'), _('При подтверждённом исчерпании клиентов NAS перезапустить только модем? Связь временно прервётся.')), note);
+	else items.push(E('p', {}, [ _('Для запуска диагностики нужны права записи.') ]));
 	if (d.action) {
 		items.push(E('p', {}, [ (d.action === 'scan' ? _('Поиск сетей') : _('Восстановление NAS')) + ' · ' +
 			(!d.done ? _('Выполняется…') : d.ok ? _('Завершено') : _('Не выполнено') + ' · ' + text(d.reason)) ]));
-		(d.networks || []).forEach(function(x) {
+		(Array.isArray(d.networks) ? d.networks : []).forEach(function(x) {
+			if (!x || typeof x.RAT !== 'string') return;
 			items.push(E('p', {}, [ networkLabel(x.MCC + x.MNC) + ' · ' + x.RAT.toUpperCase() + ' · ' + text(x.Status) ]));
 		});
 	}
@@ -540,10 +599,15 @@ function diagnosticPanel(s, refresh) {
 
 function currentRadio(s) {
 	var live = Object.assign({}, s);
-	['location','serving','qmi_signal','qmi_radio','t99_radio','t99_ca','csq','attached','operator',
-		'registration','registration_ps','registration_cs','t99_session','t99_temperature'].forEach(function(k) {
+	var limits = { location:15, serving:20, qmi_signal:15, t99_radio:15, t99_ca:40,
+		qmi_radio:s.type === 't99w175' ? 40 : 90, t99_session:15 };
+	['location','serving','qmi_signal','qmi_radio','t99_radio','t99_ca','csq','cesq','attached','operator',
+		'registration','registration_ps','registration_cs','t99_session','t99_temperature',
+		'xcesq','cell_measurement','ca_state','temperature','data_channel'].forEach(function(k) {
 		var source = sourceInfo(s, k);
-		if (record(s.telemetry).stale || source.stale || source.error) live[k] = null;
+		if (record(s.telemetry).stale || record(s.telemetry).busy || record(s.telemetry).error || source.stale || source.error ||
+			(source.age_seconds !== undefined && (!Number.isFinite(source.age_seconds) ||
+			source.age_seconds < 0 || (limits[k] && source.age_seconds > limits[k])))) live[k] = null;
 	});
 	return live;
 }
@@ -562,17 +626,23 @@ function renderStatus(s, refresh) {
 	}
 
 	var isT99 = s.type === 't99w175';
-	if (isT99) s = currentRadio(s);
+	s = currentRadio(s);
 	var net = record(s.serving), loc = record(s.location);
 	if (net.rat && loc.rat && net.rat !== loc.rat) loc = {};
-	if (net.rat === 'none') {
-		s.qmi_signal = s.qmi_radio = s.t99_radio = s.t99_ca = s.csq = null;
+	var conflict = packetConflict(s);
+	if (noService(net) || net.Forbidden === 'yes' || net['Registration state'] === 'registration-denied') {
+		loc = {};
+		s.qmi_signal = s.qmi_radio = s.t99_radio = s.t99_ca = s.csq = s.cesq = null;
 	}
 	var umts = (net.rat || loc.rat) === 'umts';
 	var detected = net.MCC && net.MNC ? networkLabel(net.MCC + net.MNC) : '';
-	var home = /^250[0-9]{2}/.test(s.imsi || '') ? networkLabel(s.imsi.slice(0, 5)) : '-';
+	var home = typeof s.imsi === 'string' && /^250[0-9]{2}/.test(s.imsi) ? networkLabel(s.imsi.slice(0, 5)) : '-';
 	var state = ({ 'registration-denied': _('Регистрация отклонена'), 'not-registered-searching': _('Поиск сети'),
 		'not-registered': _('Не зарегистрирован'), registered: net['Roaming status'] === 'on' ? _('В роуминге') : _('Зарегистрирован') })[net['Registration state']];
+	if (net.Forbidden === 'yes' && net['Registration state'] !== 'registration-denied')
+		state = _('Сеть недоступна для регистрации');
+	else if (noService(net) && (!state || net['Registration state'] === 'registered'))
+		state = _('Нет регистрации в сети');
 	var isDW = s.type === 'dell-dw5821e';
 	var isQmi = isT99 || isDW;
 	var qmiSession = record(isQmi && s.t99_session);
@@ -581,24 +651,33 @@ function renderStatus(s, refresh) {
 		card(_('SIM'), simState(s.sim_state), s.iccid ? _('ICCID определён') : ''),
 		card(_('Оператор'), operatorName(s.operator), detected ? _('Обнаружена сеть ') + detected : ''),
 		card(_('Сеть'), state || registrationName(umts ? s.registration_ps : s.registration)),
-		card(_('Передача данных'), isQmi ? sessionState(qmiSession) : dataState(s),
+		card(_('Передача данных'), isQmi ? (conflict ? _('Недоступна') : sessionState(qmiSession)) : dataState(s),
 			isQmi ? sessionInterface(qmiSession) || '-' : s.data_interface || '-')
 	]);
 
-	var qmiSignal = isQmi && s.qmi_signal || {};
+	var signalData = isQmi && s.qmi_signal || {};
 	var qmiRadio = isQmi && s.qmi_radio || {};
 	var t99Temperature = isT99 && s.t99_temperature || {};
 	var t99Radio = isT99 && s.t99_radio || {};
 	var ca = isT99 && !umts ? carrierReadings(s) : null;
+	if (ca && ca.conflict) t99Radio = {};
+	// If NAS temporarily fails, use one fresh DEBUG sample for the whole
+	// set of LTE metrics. Never present an SCC as the serving signal.
+	var debug = sourceInfo(s, 't99_radio'), primary = primaryCell(t99Radio);
+	var useDebug = ca && !Number.isFinite(signalData.rsrp_dbm) &&
+		(!net['Registration state'] || net['Registration state'] === 'registered') &&
+		Number.isFinite(debug.age_seconds) && debug.age_seconds >= 0 && debug.age_seconds <= 15 &&
+		primary && Number.isFinite(primary.rsrp_dbm);
+	if (useDebug) signalData = primary;
 	var signalCards = [
-		card(_('RSSI'), measurement(qmiSignal.rssi_dbm, 'dBm', rssi(s.csq))),
-		card(_('RSRP'), measurement(qmiSignal.rsrp_dbm, 'dBm', rsrp(s.cesq))),
-		card(_('RSRQ'), measurement(qmiSignal.rsrq_db, 'dB', rsrq(s.cesq)))
+		card(_('RSSI'), measurement(signalData.rssi_dbm, 'dBm', useDebug ? '-' : rssi(s.csq))),
+		card(_('RSRP'), measurement(signalData.rsrp_dbm, 'dBm', rsrp(s.cesq))),
+		card(_('RSRQ'), measurement(signalData.rsrq_db, 'dB', useDebug ? '-' : rsrq(s.cesq)))
 	];
-	if (umts) signalCards = [ signalCards[0], card('RSCP', measurement(loc.RSCP != null ? loc.RSCP : qmiSignal.rscp_dbm, 'dBm')),
+	if (umts) signalCards = [ signalCards[0], card('RSCP', measurement(loc.RSCP != null ? loc.RSCP : signalData.rscp_dbm, 'dBm')),
 		card('Ec/Io', measurement(loc.ECIO, 'dB')) ];
 	else if (isQmi)
-		signalCards.push(card(_('SNR'), measurement(qmiSignal.snr_db, 'dB')));
+		signalCards.push(card(_('SNR'), measurement(signalData.snr_db, 'dB')));
 	signalCards.push(isT99
 		? card(_('Температура'), measurement(t99Temperature.tsens_c, '°C'),
 			'TSENS; PA: ' + measurement(t99Temperature.pa_c, '°C') + '; '
@@ -607,12 +686,13 @@ function renderStatus(s, refresh) {
 	var signal = grid(signalCards);
 
 	var radioRows = [
-		row(_('Регистрация LTE'), registrationName(s.registration)),
+		row(isT99 ? _('Регистрация LTE по AT') : _('Регистрация LTE'), registrationName(s.registration)),
 		row(_('Ответ CEREG'), s.registration, true)
 	];
 	if (isT99) {
 		radioRows.unshift(row(_('Домашняя сеть SIM'), home), row(_('Обнаруженная сеть'), detected || '-'),
-			row(_('Состояние NAS'), [net['Registration state'], net.Status, net.PS].filter(Boolean).join(' · ')),
+			row(_('Состояние NAS'), [net['Registration state'], net.Status, net.PS,
+				net.Forbidden === 'yes' ? 'Forbidden' : ''].filter(Boolean).join(' · ')),
 			row(_('3G · пакетная регистрация'), registrationName(s.registration_ps)),
 			row(_('Голосовая регистрация'), registrationName(s.registration_cs)));
 		if (umts) radioRows.push(row(_('Диапазон 3G'), qmiRadio.wcdma ? 'WCDMA ' + qmiRadio.wcdma : 'UMTS'),
@@ -621,7 +701,7 @@ function renderStatus(s, refresh) {
 		else {
 			// Use a coherent station snapshot before falling back to raw diagnostics.
 			var cell = servingCell(s);
-			var rawId = t99Radio.cell_id != null ? t99Radio.cell_id : loc.id;
+			var rawId = ca.conflict ? null : t99Radio.cell_id != null ? t99Radio.cell_id : loc.id;
 			radioRows.push(
 				row(_('Диапазон LTE'), bandName(ca.radio.band)),
 				row(_('EARFCN'), measurement(ca.radio.earfcn)),
@@ -656,7 +736,8 @@ function renderStatus(s, refresh) {
 	);
 	if (isQmi)
 		radioRows.push(row(_('Адрес IPv4'), sessionAddresses(qmiSession), true));
-	(loc.neighbors || []).forEach(function(n) {
+	(Array.isArray(loc.neighbors) ? loc.neighbors : []).forEach(function(n) {
+		if (!n) return;
 		radioRows.push(row(n.rat === 'umts' ? _('Соседняя 3G') : _('Соседняя LTE'),
 			n.rat === 'umts' ? 'UARFCN ' + n.channel + ' · PSC ' + n.code + ' · RSCP ' + measurement(n.RSCP, 'dBm') + ' · Ec/Io ' + measurement(n.ECIO, 'dB')
 			: 'EARFCN ' + n.channel + ' · PCI ' + n.code + ' · RSRP ' + measurement(n.RSRP, 'dBm') + ' · RSRQ ' + measurement(n.RSRQ, 'dB')));
@@ -686,11 +767,17 @@ function renderStatus(s, refresh) {
 	return E([], [
 		E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, [ _('Обзор') ]),
-			networkHeader(s, net, ca, umts, qmiSession), summary
+			networkHeader(s, net, ca, umts, qmiSession, signalData, loc), summary,
+			conflict ? E('p', { 'class':'alert-message warning', 'role':'status' }, [
+				conflict + '. ' + _('Интерфейс modem активен, но передача данных через мобильную сеть недоступна.')
+			]) : ''
 		]),
 		E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, [ _('Сигнал') ]),
-			signal
+			signal,
+			useDebug ? E('div', { 'class':'vt-hint' }, [
+				_('Сигнал основной несущей по AT^DEBUG?') + ' · ' + Math.floor(debug.age_seconds) + ' ' + _('с назад')
+			]) : ''
 		]),
 		E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, [ _('Радиосеть и сота') ]),
@@ -969,7 +1056,7 @@ function renderTraffic(data, rate, confirmTime) {
 			E('p', {}, [ _('Время роутера: '), Number.isFinite(data.router_time) ? new Date(data.router_time * 1000).toLocaleString() : '-', '. ',
 				_('Проверьте дату и время. Если они неверны, исправьте их в '),
 				E('a', { 'href': '/cgi-bin/luci/admin/system/system' }, [ _('настройках системы') ]), '.' ]),
-			confirmTime ? E('button', { 'class': 'btn', 'type': 'button', 'click': confirmTime }, [ _('Время верное — начать учёт') ]) : ''
+			confirmTime && canWrite() ? E('button', { 'class': 'btn', 'type': 'button', 'click': confirmTime }, [ _('Время верное — начать учёт') ]) : ''
 		]) : '',
 		data.stale ? E('p', { 'class': 'alert-message warning' }, [ _('История трафика давно не обновлялась. Показаны последние сохранённые значения.') ]) : '',
 		data.ok === false ? E('p', { 'class': 'alert-message warning' }, [
@@ -988,7 +1075,7 @@ function telemetryMessage(status) {
 	if (telemetry.busy === 'sms')
 		return _('Выполняется операция SMS. Измерения сигнала временно приостановлены.');
 	var sources = record(telemetry.sources);
-	if (telemetry.stale || telemetry.error || Object.keys(sources).some(function(name) { return sources[name].stale || sources[name].error; }))
+	if (telemetry.stale || telemetry.error || Object.keys(sources).some(function(name) { return !sources[name] || sources[name].stale || sources[name].error; }))
 		return _('Часть измерений устарела или недоступна. Показаны последние полученные значения.');
 	var signal = sourceInfo(status, 'qmi_signal');
 	return typeof signal.age_seconds === 'number'
@@ -997,23 +1084,28 @@ function telemetryMessage(status) {
 
 function alignmentSample(status, elapsedSeconds) {
 	elapsedSeconds = elapsedSeconds === undefined ? 0 : Number.isFinite(elapsedSeconds) ? Math.max(0, elapsedSeconds) : Infinity;
-	function fresh(source) {
-		return !source.stale && !source.error && Number.isFinite(source.monotonic_ms) &&
-			Number.isFinite(source.age_seconds) && source.age_seconds + elapsedSeconds <= 15;
+	function fresh(source, limit) {
+		return !source.stale && !source.error && Number.isFinite(source.monotonic_ms) && source.monotonic_ms >= 0 &&
+			Number.isFinite(source.age_seconds) && source.age_seconds >= 0 &&
+			source.age_seconds + elapsedSeconds <= (limit || 15);
 	}
 	status = record(status);
-	if (status.type !== 't99w175' || !status.present) return null;
-	if (record(status.telemetry).stale || (fresh(sourceInfo(status, 'serving')) && record(status.serving).rat === 'none')) return null;
-	var loc = record(status.location), src = sourceInfo(status, 'location');
-	if (fresh(src) && loc.rat === 'umts') {
+	if (status.type !== 't99w175' || !status.present || record(status.telemetry).stale) return null;
+	var net = fresh(sourceInfo(status, 'serving'), 20) ? record(status.serving) : {};
+	var src = sourceInfo(status, 'location'), loc = fresh(src) ? record(status.location) : {};
+	if (noService(net) || net.Forbidden === 'yes' || (net['Registration state'] && net['Registration state'] !== 'registered') ||
+		disagree(net, loc, {})) return null;
+	if ((net.rat || loc.rat) === 'umts') {
+		if (loc.rat !== 'umts') return null;
 		if (![loc.id,loc.channel,loc.code,loc.RSCP,loc.ECIO].every(Number.isFinite)) return null;
-		return { umts: true, stamp: src.monotonic_ms, at: Number(src.updated_at) * 1000,
+		return { umts: true, generation: status.generation, stamp: src.monotonic_ms, at: Number(src.updated_at) * 1000,
 			rscp: loc.RSCP, ecio: loc.ECIO, cell: ['3G',loc.id,loc.channel,loc.code].join('/'),
 			label: '3G · UARFCN ' + loc.channel + ' · PSC ' + loc.code + ' · ' + _('Сота ') + loc.id };
 	}
 	var cell = record(status.t99_radio);
-	var main = (Array.isArray(cell.cells) ? cell.cells : []).filter(function(item) { return item.role === 'primary'; })[0] || {};
+	var main = primaryCell(cell) || {};
 	var source = sourceInfo(status, 't99_radio');
+	if (fresh(source) && disagree(net, loc, cell)) return null;
 	var signal = { rsrp_dbm: main.rsrp_dbm, rsrq_db: main.rsrq_db, snr_db: main.snr_db };
 	var identity = [ cell.cell_id, main.band, main.earfcn, main.pci ];
 	// Prefer one DEBUG response for both serving-cell identity and measurements;
@@ -1025,21 +1117,22 @@ function alignmentSample(status, elapsedSeconds) {
 		signal = record(status.qmi_signal);
 		identity = [];
 	}
-	if (!fresh(source) || source.monotonic_ms < 0 ||
+	if (!fresh(source) ||
 		![ signal.rsrp_dbm, signal.rsrq_db, signal.snr_db ].every(Number.isFinite)) return null;
 	var cellKey = identity.length && identity.every(Number.isFinite) ? identity.join('/') : null;
-	return { stamp: source.monotonic_ms, at: Number(source.updated_at) * 1000,
+	return { generation: status.generation, stamp: source.monotonic_ms, at: Number(source.updated_at) * 1000,
 		rsrp: signal.rsrp_dbm, rsrq: signal.rsrq_db, snr: signal.snr_db,
 		cell: cellKey, label: cellKey ? bandName(main.band) + ' · EARFCN ' + main.earfcn +
 			' · PCI ' + main.pci + ' · ' + _('Сота ') + cell.cell_id : _('Сота уточняется') };
 }
 
 function pushAlignment(samples, sample) {
-	if (!sample || (samples.length && sample.stamp === samples[samples.length - 1].stamp))
-		return false;
+	if (!sample) return false;
+	if (samples.length && (samples[0].generation !== sample.generation || !!samples[0].umts !== !!sample.umts))
+		samples.splice(0);
+	if (samples.length && sample.stamp === samples[samples.length - 1].stamp) return false;
 	if (samples.length && sample.stamp < samples[samples.length - 1].stamp)
 		samples.splice(0); // Collector/boot monotonic epoch changed.
-	if (samples.length && !!samples[0].umts !== !!sample.umts) samples.splice(0);
 	samples.push(sample);
 	while (samples.length > 120 || (samples.length && sample.stamp - samples[0].stamp > 600000))
 		samples.shift();
@@ -1154,14 +1247,17 @@ return view.extend({
 		var lastTraffic = null, renderedTraffic = null;
 		var samples = [], snapshots = [], alignmentEnabled = false, normalInterval = 30000;
 		try { snapshots = readSnapshots(window.localStorage); } catch (error) { /* Storage is optional. */ }
-		var alignmentContent = E('div');
+		var alignmentIntro = E('p', {}, [ _('Во время наведения измерения отображаются каждые 5 секунд. Графики и замеры помогают сравнить положения антенны.') ]);
+		var alignmentContent = E('div', {}, [alignmentIntro]);
 		var snapshotContent = E('div', {}, [ renderSnapshots(snapshots) ]);
 		var alignmentNotice = E('p', { 'role': 'status' });
 		var snapshotName = E('input', { 'type': 'text', 'maxlength': '60', 'placeholder': _('Название положения антенны'),
 			'aria-label': _('Название замера'), 'style': 'max-width:360px;width:100%' });
 		var saveSample = E('button', { 'type': 'button', 'class': 'btn', 'click': function() {
+			var state = controller.state(), current = currentAlignment(state), last = samples[samples.length - 1];
 			var saved = alignmentSnapshot(samples, snapshotName.value);
-			if (!alignmentEnabled || !saved || !currentAlignment(controller.state()) || controller.state().error)
+			if (!alignmentEnabled || !saved || !current || state.error || current.cell !== last.cell ||
+				current.stamp !== last.stamp || current.generation !== last.generation)
 				return;
 			snapshots.push(saved); snapshots = snapshots.slice(-6);
 			replaceContent(snapshotContent, renderSnapshots(snapshots));
@@ -1208,13 +1304,18 @@ return view.extend({
 			if (!value && lastTraffic) { replaceContent(trafficContent, renderTraffic(lastTraffic, null, confirmTime)); lastTraffic = null; }
 		}
 		function showAlignment(state) {
-			var sample = currentAlignment(state);
-			if (alignmentEnabled && !state.error) pushAlignment(samples, sample);
-			saveSample.disabled = !alignmentEnabled || !!state.error || !sample || !alignmentSnapshot(samples, '');
 			if (!alignmentEnabled) {
-				replaceContent(alignmentContent, E('p', {}, [ _('Во время наведения измерения отображаются каждые 5 секунд. Графики и замеры помогают сравнить положения антенны.') ]));
+				saveSample.disabled = true;
+				if (alignmentContent.firstChild !== alignmentIntro) {
+					samples = [];
+					replaceContent(alignmentContent, alignmentIntro);
+				}
 				return;
 			}
+			var sample = !state.error && currentAlignment(state);
+			if (sample) pushAlignment(samples, sample);
+			else samples = [];
+			saveSample.disabled = !sample || !alignmentSnapshot(samples, '');
 			replaceContent(alignmentContent, E('div', {}, [
 				E('p', {}, [ sample ? sample.label : _('Ожидание свежих измерений сигнала…') ]),
 				sample && sample.umts ? grid([card('RSCP', measurement(sample.rscp, 'dBm')), card('Ec/Io', measurement(sample.ecio, 'dB'))]) : grid([ card('RSRP', measurement(sample && sample.rsrp, 'dBm')), card('RSRQ', measurement(sample && sample.rsrq, 'dB')),

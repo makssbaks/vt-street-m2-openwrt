@@ -4,7 +4,7 @@ import { access, mkdir, glob, unlink, readfile } from 'fs';
 import { read_json, write_json, monotonic_ms } from './telemetry-cache.uc';
 import { run_command } from './qmi.uc';
 
-const DIR = '/var/run/vtmodem-connection';
+const DIR = '/tmp/run/vtmodem-connection';
 const OBJECT = 'network.interface.modem';
 const ACTIONS = [ 'connect', 'disconnect', 'reconnect' ];
 function refusal(code, error) {

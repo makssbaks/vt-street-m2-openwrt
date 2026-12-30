@@ -64,7 +64,7 @@ class StabilityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             base = Path(d)
             worker = (F/'usr/libexec/vtmodem-diagnostic').read_text().replace('vt-at ', 'fake_at ')
-            for prefix in ('/tmp/', '/var/run/', '/sys/bus/usb/devices/'):
+            for prefix in ('/tmp/run/', '/tmp/', '/sys/bus/usb/devices/'):
                 worker = worker.replace(prefix, '$FIXTURE/')
             (base/'t99w175-hotplug.ready').write_text('1-1\n')
             (base/'1-1').mkdir()
@@ -121,7 +121,7 @@ jsonfilter() {
     def test_connection_launcher_busy_does_not_execute(self):
         source=(F/'usr/libexec/vtmodem-connection').read_text()
         with tempfile.TemporaryDirectory() as d:
-            d=Path(d); source=source.replace('/var/run/vtmodem-connection',str(d/'state'))
+            d=Path(d); source=source.replace('/tmp/run/vtmodem-connection',str(d/'state'))
             source=source.replace('flock -n 9','false')
             result=subprocess.run(['sh','-c',source],capture_output=True,text=True,check=True)
             self.assertEqual(json.loads(result.stdout)['error_code'],'busy')
