@@ -9,16 +9,28 @@ if [[ ! -f "$OPENWRT_DIR/include/toplevel.mk" ]]; then
   exit 1
 fi
 
-# Keep upstream feed commits immutable. The one additive package patch is
-# separately verified against tracked port source and recorded in the image.
-python3 "$REPO_DIR/scripts/build-identity.py" --install-feed-patches "$OPENWRT_DIR"
+variant="${2:-vtmodem}"
+case "$variant" in
+  5gmodem)
+    profile=vertell-profile-5g.mk
+    bash "$REPO_DIR/scripts/prepare-5g.sh" "$OPENWRT_DIR"
+    ;;
+  vtmodem)
+    profile=vertell-profile.mk
+    [[ ! -e "$OPENWRT_DIR/package/luci-app-5gmodem" ]] || {
+      echo 'Use a fresh OpenWrt tree when switching modem stacks.' >&2; exit 1;
+    }
+    python3 "$REPO_DIR/scripts/build-identity.py" --install-feed-patches "$OPENWRT_DIR"
+    ;;
+  *) echo "Unsupported image variant: $variant" >&2; exit 1 ;;
+esac
 
 cp "$REPO_DIR/port/mt7621_vertell_vt-mt7621d.dts" \
   "$OPENWRT_DIR/target/linux/ramips/dts/mt7621_vertell_vt-mt7621d.dts"
 
 PROFILE_FILE="$OPENWRT_DIR/target/linux/ramips/image/mt7621.mk"
 python3 "$REPO_DIR/scripts/apply-device-profile.py" "$PROFILE_FILE" \
-  "$REPO_DIR/port/vertell-profile.mk"
+  "$REPO_DIR/port/$profile"
 
 NETWORK_FILE="$OPENWRT_DIR/target/linux/ramips/mt7621/base-files/etc/board.d/02_network"
 python3 - "$NETWORK_FILE" <<'PY'
@@ -64,6 +76,13 @@ end = s.find('\n\t\t;;', start)
 if start < 0 or end < 0 or 'nand_do_upgrade "$1"' not in s[start:end]:
     raise SystemExit('ERROR: VT-STREET-M2 is not routed to nand_do_upgrade')
 PY
+
+if [[ "$variant" == 5gmodem ]]; then
+  cp "$REPO_DIR/config/5gmodem.config" "$OPENWRT_DIR/.config"
+  make -C "$OPENWRT_DIR" defconfig
+  python3 "$REPO_DIR/scripts/check-5g-config.py" "$OPENWRT_DIR"
+  exit 0
+fi
 
 # Install our vendor-independent modem package into the OpenWrt package tree.
 rm -rf "$OPENWRT_DIR/package/vtmodem"

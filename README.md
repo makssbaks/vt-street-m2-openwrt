@@ -1,5 +1,7 @@
 # VT-STREET-M2 OpenWrt 25.x port
 
+**Сборка с [5G Modem 4.3.4](docs/vertell-5gmodem.md)** в этой ветке не включает VT Modem. Ниже описана базовая ветка проекта.
+
 Experimental board-support tree and GitHub Actions build for the Vertell VT-STREET-M2 router.
 
 Hardware baseline:
